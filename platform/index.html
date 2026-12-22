@@ -83,22 +83,22 @@
   <div class="view" id="view-inbox">
     <div class="page-title">Inbox</div>
     <div class="page-sub">Your notifications and assignments</div>
-    <div class="feed-filters" style="margin-bottom:16px">
-      <button class="feed-filter active" onclick="filterInbox('all',this)">All</button>
-      <button class="feed-filter" onclick="filterInbox('unread',this)">Unread</button>
-      <button class="feed-filter" onclick="filterInbox('STF',this)">STF</button>
-      <button class="feed-filter" onclick="filterInbox('Circles',this)">Circles</button>
-    </div>
     <div class="layout-split">
       <div class="layout-main" style="padding:0">
+        <div class="feed-filters inbox-toolbar">
+          <button class="feed-filter active" onclick="filterInbox('all',this)">All</button>
+          <button class="feed-filter" onclick="filterInbox('unread',this)">Unread</button>
+          <button class="feed-filter" onclick="filterInbox('STF',this)">STF</button>
+          <button class="feed-filter" onclick="filterInbox('Circles',this)">Circles</button>
+          <input id="inbox-search" placeholder="Search…" style="margin-left:auto" oninput="filterInboxText()">
+          <button class="btn btn-sm" style="font-size:11px" onclick="markAllInboxRead()">Mark all read</button>
+          <button class="btn btn-sm" style="font-size:11px;padding:4px 8px" onclick="refreshInbox()"><i class="fa-solid fa-rotate-right"></i></button>
+        </div>
         <div id="inbox-list"></div>
       </div>
       <div class="layout-aside" style="padding:0">
-        <div id="inbox-detail" style="padding:20px">
-          <div style="text-align:center;padding:40px 20px;color:var(--text-tertiary)">
-            <i class="fa-solid fa-inbox" style="font-size:24px;margin-bottom:8px;display:block"></i>
-            <div style="font-size:12px">Select a message to view details</div>
-          </div>
+        <div id="inbox-detail">
+          <div class="iread-empty"><i class="fa-regular fa-envelope-open"></i><div>Select a message to view details.</div></div>
         </div>
       </div>
     </div>
@@ -587,7 +587,7 @@
           <div class="text-label mb-2">Rationale</div>
           <textarea placeholder="Justify your approval score..." class="form-input" style="height:80px;resize:none"></textarea>
         </div>
-        <div class="flex gap-2"><button class="btn btn-primary" onclick="fileVstfStewardAssessment()">File Assessment</button><button class="btn" onclick="saveViewDraft('view-stf-vstf-steward')">Save Draft</button></div>
+        <div class="flex gap-2"><button class="btn btn-primary" onclick="fileVstfStewardAssessment()">File Assessment</button><button class="btn" onclick="saveViewDraft('view-stf-vstf-steward')">Save Draft</button><button class="btn" onclick="openVstfAppealModal()">Appeal</button></div>
       </div>
       <div class="layout-aside">
         <div class="aside-card">
@@ -626,7 +626,7 @@
         <div class="sec">Evaluation Comments</div>
         <textarea id="vstf-comp-comment" placeholder="Overall assessment of the candidate's competence claims..." class="form-input" style="height:80px;resize:none;margin-bottom:16px"></textarea>
         <div style="font-size:10px;color:var(--text-tertiary);margin-bottom:16px">Your evaluation will be collectively aggregated against other evaluators to derive final competence weights. Unmarked claims are recorded with reason.</div>
-        <div class="flex gap-2"><button class="btn btn-primary" onclick="fileVstfCompetenceAssessment()">File Assessment</button><button class="btn" onclick="saveViewDraft('view-stf-vstf-competence')">Save Draft</button></div>
+        <div class="flex gap-2"><button class="btn btn-primary" onclick="fileVstfCompetenceAssessment()">File Assessment</button><button class="btn" onclick="saveViewDraft('view-stf-vstf-competence')">Save Draft</button><button class="btn" onclick="openVstfAppealModal()">Appeal</button></div>
       </div>
       <div class="layout-aside">
         <div class="aside-card">
@@ -2669,8 +2669,20 @@ function updateVoteSummary() {
     });
   });
 
-  function mandateIndicator(voterId, domain) {
-    var mult = getMandateMultiplier(voterId, domain, participatingCircles);
+  function mandateIndicator(voterLabel, domain) {
+    // Voters are keyed by initials in the panel, but a mandate lives on the
+    // roster member. Resolve the id first — initials are only a display label.
+    var key = String(voterLabel || '').toLowerCase();
+    var vid = key;
+    (participatingCircles || []).some(function(pc) {
+      var circle = (MOCK && MOCK.circles) ? MOCK.circles.find(function(c) { return c.id === pc.id; }) : null;
+      var hit = (circle && circle.roster && circle.roster.active)
+        ? circle.roster.active.find(function(m) { return String(m.id || '').toLowerCase() === key || String(m.initials || '').toLowerCase() === key; })
+        : null;
+      if (hit && hit.id) { vid = hit.id; return true; }
+      return false;
+    });
+    var mult = getMandateMultiplier(vid, domain, participatingCircles);
     if (mult >= 1.5) return '+';  // primary
     if (mult <= 0.25) return '!';  // no mandate
     return '';                      // secondary
@@ -4097,6 +4109,27 @@ function fileVstfCompetenceAssessment() {
       if (r.complete && cell) { cell.status = 'Assessment Filed'; }
     }).catch(function() { toast('Could not file assessment. Is the server running?', 'error'); });
   });
+}
+
+function openVstfAppealModal() {
+  var cell = getActiveVstfCell();
+  if (!cell) { toast('No vSTF cell active.', 'error'); return; }
+  if ((cell.status || '') !== 'Assessment Filed') { toast('Only a completed verification can be appealed.', 'error'); return; }
+  openModal('<div class="sec">Appeal verification</div>' +
+    '<div style="font-size:12px;color:var(--text-secondary);line-height:1.6;margin-bottom:10px">Reopens this verification with a fresh bench. As the candidate, your Wh/Ws reset to pre-verification and the claims go unverified. Otherwise a jSTF case decides whether reverification happens.</div>' +
+    '<textarea id="vstf-appeal-reason" placeholder="Reason for the appeal (optional)" class="form-input" style="height:80px;resize:none;margin-bottom:12px"></textarea>' +
+    '<div class="flex gap-2" style="justify-content:flex-end"><button class="btn btn-sm" onclick="closeModal()">Cancel</button><button class="btn btn-primary btn-sm" onclick="confirmVstfAppeal()">Appeal</button></div>');
+}
+function confirmVstfAppeal() {
+  var cell = getActiveVstfCell();
+  if (!cell) { toast('No vSTF cell active.', 'error'); return; }
+  var reason = ((document.getElementById('vstf-appeal-reason') || {}).value || '').trim();
+  SolisApi.appealVstf(cell.id, { reason: reason }).then(function(r) {
+    if (!r || (r.__status && r.__status >= 400)) { toast('Could not appeal. ' + ((r && r.error) || 'server error'), 'error'); return; }
+    closeModal();
+    toast('Appeal opened' + (r.self ? ' (claims reset)' : (r.note ? ' — ' + r.note : '')) + '.', 'success');
+    SolisApi.bootstrap().then(function(b) { if (b) { Object.assign(MOCK, b); rebuildCellsIndex(); } });
+  }).catch(function() { toast('Could not appeal. Is the server running?', 'error'); });
 }
 
 // vSTF view binding: resolve the live vSTF cell (preferring the matching
@@ -10280,13 +10313,42 @@ function dmInit(){
 
 // ═══ INBOX SPLIT-PANE ═══
 var _inboxSelected = null;
+var _inboxText = '';
 
-function renderInboxList(filter) {
+// Unread first, then newest first by the item's `time`.
+function sortInboxItems(items) {
+  return items.slice().sort(function(a, b) {
+    var au = a.unread ? 1 : 0, bu = b.unread ? 1 : 0;
+    if (au !== bu) return bu - au;
+    var at = String(a.time || ''), bt = String(b.time || '');
+    if (at !== bt) return bt.localeCompare(at);
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+}
+
+function filterInboxText(text) {
+  _inboxText = (text !== undefined && text !== null)
+    ? String(text).toLowerCase()
+    : ((document.getElementById('inbox-search') || {}).value || '').toLowerCase();
+  renderInboxList(_inboxFilter || 'all');
+}
+
+function renderInboxList(filter, text) {
   filter = filter || 'all';
-  var items = MOCK ? MOCK.inbox : [];
+  var items = MOCK ? (MOCK.inbox || []) : [];
   if (filter === 'unread') items = items.filter(function(i) { return i.unread; });
   else if (filter === 'STF') items = items.filter(function(i) { return i.type === 'vSTF' || i.type === 'aSTF' || i.type === 'xSTF'; });
   else if (filter === 'Circles') items = items.filter(function(i) { return i.type === 'Deliberation' || i.type === 'Cell'; });
+  var search = text !== undefined ? String(text) : _inboxText;
+  if (search) {
+    var q = String(search).toLowerCase();
+    items = items.filter(function(i) {
+      return String(i.title || '').toLowerCase().indexOf(q) !== -1
+        || String(i.desc || '').toLowerCase().indexOf(q) !== -1
+        || String(i.type || '').toLowerCase().indexOf(q) !== -1;
+    });
+  }
+  items = sortInboxItems(items);
 
   var typeIcons = {
     'vSTF': '<i class="fa-solid fa-scale-balanced"></i>',
@@ -10314,7 +10376,7 @@ function renderInboxList(filter) {
   var el = document.getElementById('inbox-list');
   if (!el) return;
   if (!items.length) {
-    el.innerHTML = '<div class="empty-state" style="padding:24px;text-align:center"><div style="font-size:12px;color:var(--text-tertiary)">No notifications here yet.</div></div>';
+    el.innerHTML = '<div class="iread-empty"><i class="fa-solid fa-inbox"></i><div>' + (search ? 'No notifications match this search.' : 'No notifications here yet.') + '</div></div>';
     return;
   }
   function jsStr(v) { return String(v == null ? '' : v).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;'); }
@@ -10325,16 +10387,35 @@ function renderInboxList(filter) {
     var unread = item.unread ? ' unread' : '';
     var selected = _inboxSelected === item.id ? ' selected' : '';
     return '<div class="inbox-item' + unread + selected + '" onclick="selectInboxItem(\'' + jsStr(item.id) + '\')">'
-      + '<div class="inbox-item-icon" style="color:' + color + '">' + icon + '</div>'
-      + '<div class="ibody">'
-      + '<div class="ititle">' + esc(item.title) + '</div>'
-      + '<div class="imeta">' + esc(item.desc) + '</div>'
+      + '<div class="irow">'
+      + (item.unread ? '<span class="irow-dot"></span>' : '')
+      + '<span class="irow-title">' + esc(item.title) + '</span>'
+      + '<span class="irow-right"><span class="badge ' + badge + '" style="font-size:8px">' + esc(item.badge) + '</span><span class="irow-time">' + esc(item.time) + '</span></span>'
       + '</div>'
-      + '<div style="text-align:right;flex-shrink:0">'
-      + '<span class="badge ' + badge + '" style="font-size:7px">' + esc(item.badge) + '</span>'
-      + '<div style="font-size:9px;color:var(--text-tertiary);margin-top:2px">' + esc(item.time) + '</div>'
-      + '</div></div>';
+      + '<div class="irow-sub">'
+      + '<span class="irow-type" style="color:' + color + '">' + icon + esc(item.type) + '</span>'
+      + '<span class="irow-desc">' + esc(item.desc) + '</span>'
+      + '</div>'
+      + '<button class="inbox-item-del" title="Dismiss" onclick="event.stopPropagation();deleteInboxItem(\'' + jsStr(item.id) + '\')"><i class="fa-solid fa-trash-can"></i></button>'
+      + '</div>';
   }).join('');
+  syncInboxPane();
+}
+
+// Mobile: the reading pane replaces the list (mail-app pattern) instead of
+// stacking below it. Desktop keeps the side-by-side split.
+function syncInboxPane() {
+  var split = document.querySelector('#view-inbox .layout-split');
+  if (!split) return;
+  var open = !!_inboxSelected;
+  if (open) split.classList.add('reading-open');
+  else split.classList.remove('reading-open');
+  if (open && window.matchMedia && window.matchMedia('(max-width:900px)').matches) {
+    var tb = document.querySelector('.topbar');
+    var th = tb ? tb.offsetHeight : 56;
+    var top = split.getBoundingClientRect().top + (window.pageYOffset || document.documentElement.scrollTop || 0) - th - 8;
+    if (top > 0) window.scrollTo(0, top);
+  }
 }
 
 function selectInboxItem(itemId) {
@@ -10369,23 +10450,33 @@ function selectInboxItem(itemId) {
 
   var icon = typeIcons[item.type] || '<i class="fa-solid fa-circle"></i>';
   var color = typeColors[item.type] || 'var(--text-secondary)';
+  var badgeClasses = {
+    'Invitation': 'b-pending',
+    'Active': 'b-active',
+    'Verified': 'b-active',
+    'Update': 'b-review'
+  };
+  var badgeCls = badgeClasses[item.badge] || 'b-review';
 
-  var html = '<div class="inbox-back" onclick="backToInboxList()"><i class="fa-solid fa-arrow-left"></i> Back to Inbox</div><div style="margin-bottom:16px">';
-  html += '<div class="flex items-center gap-2 mb-3"><span style="color:' + color + ';font-size:16px">' + icon + '</span><span class="tag" style="font-size:9px;background:' + color + '18;color:' + color + ';border:1px solid ' + color + '44">' + esc(item.type) + '</span></div>';
-  html += '<div style="font-size:16px;font-weight:600;color:var(--text);margin-bottom:6px">' + esc(item.title) + '</div>';
-  html += '<div style="font-size:12px;color:var(--text-tertiary);margin-bottom:16px">' + esc(item.time) + '</div>';
-  html += '<div style="font-size:13px;color:var(--text-secondary);line-height:1.6;margin-bottom:20px">' + esc(item.detail) + '</div>';
+  var html = '<div class="inbox-back" onclick="backToInboxList()"><i class="fa-solid fa-arrow-left"></i> Back to Inbox</div>';
+  html += '<div class="iread">';
+  html += '<div class="iread-head">';
+  html += '<div class="iread-kicker"><span class="irow-type" style="color:' + color + '">' + icon + esc(item.type) + '</span><span class="badge ' + badgeCls + '" style="font-size:8px">' + esc(item.badge) + '</span></div>';
+  html += '<div class="iread-title">' + esc(item.title) + '</div>';
+  html += '<div class="iread-time">' + esc(item.time) + '</div>';
+  html += '</div>';
+  html += '<div class="iread-body">' + esc(item.detail) + '</div>';
 
   if (item.meta && item.meta.length) {
-    html += '<div style="margin-bottom:20px">';
+    html += '<div class="iread-meta">';
     item.meta.forEach(function(m) {
-      html += '<div class="flex justify-between" style="padding:4px 0;border-bottom:1px solid var(--border-subtle);font-size:11px"><span style="color:var(--text-tertiary)">' + esc(m.label) + '</span><span style="color:var(--text);font-weight:500">' + esc(m.value) + '</span></div>';
+      html += '<div class="mrow"><span class="mlbl">' + esc(m.label) + '</span><span class="mval">' + esc(m.value) + '</span></div>';
     });
     html += '</div>';
   }
 
   if (item.actions && item.actions.length) {
-    html += '<div class="inbox-action">';
+    html += '<div class="iread-actions">';
     item.actions.forEach(function(a) {
       // Keep action/nav strings inside JS string literals; escape quotes and
       // backslashes so a stored value cannot break the inline handler.
@@ -10419,6 +10510,40 @@ function filterInbox(filter, btn) {
   document.querySelectorAll('#view-inbox .feed-filter').forEach(function(f) { f.classList.remove('active'); });
   if (btn) btn.classList.add('active');
   renderInboxList(filter);
+}
+
+function markAllInboxRead() {
+  if (!MOCK || !MOCK.inbox) return;
+  var changed = 0;
+  MOCK.inbox.forEach(function(i) {
+    if (i.unread) { i.unread = false; changed++; SolisApi.saveInboxItem(i); }
+  });
+  if (!changed) return;
+  updateNavBadges();
+  renderInboxList(_inboxFilter || 'all');
+}
+
+function refreshInbox() {
+  if (typeof SolisApi === 'undefined' || !SolisApi.bootstrap) return;
+  SolisApi.bootstrap().then(function(b) {
+    if (b && b.__status === 200 && isBootstrapData(b)) {
+      Object.assign(MOCK, b);
+      updateNavBadges();
+      renderInboxList(_inboxFilter || 'all');
+    }
+  }).catch(function() { /* API down — keep what is rendered */ });
+}
+
+function deleteInboxItem(itemId) {
+  if (!itemId || !SolisApi || !SolisApi.deleteInboxItem) return;
+  SolisApi.deleteInboxItem(itemId).then(function(res) {
+    if (res && res.__status === 200) {
+      if (MOCK && MOCK.inbox) MOCK.inbox = MOCK.inbox.filter(function(i) { return i.id !== itemId; });
+      _inboxSelected = null;
+      renderInboxList(_inboxFilter || 'all');
+      updateNavBadges();
+    }
+  }).catch(function() {});
 }
 
 // ═══ JOIN FLOWS ═══
@@ -12212,7 +12337,7 @@ var _origNav=nav;
   if(key==='inbox'){
     _inboxSelected=null;_inboxFilter='all';
     var detail=document.getElementById('inbox-detail');
-    if(detail) detail.innerHTML='<div style="padding:40px;text-align:center;color:var(--text-tertiary);font-size:12px">Select a message to view details.</div>';
+    if(detail) detail.innerHTML='<div class="iread-empty"><i class="fa-regular fa-envelope-open"></i><div>Select a message to view details.</div></div>';
     renderInboxList('all');
     updateNavBadges();
   }
@@ -12222,7 +12347,7 @@ var _origNav=nav;
 
 function backToInboxList() {
   _inboxSelected = null;
-  document.getElementById('inbox-detail').innerHTML = '<div style="padding:20px;text-align:center;font-size:13px;color:var(--text-tertiary)">Select an item from the list.</div>';
+  document.getElementById('inbox-detail').innerHTML = '<div class="iread-empty"><i class="fa-regular fa-envelope-open"></i><div>Select an item from the list.</div></div>';
   renderInboxList(_inboxFilter || 'all');
 }
 

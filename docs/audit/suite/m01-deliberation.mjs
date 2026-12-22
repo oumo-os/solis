@@ -100,6 +100,15 @@ async function main() {
   const draftPatch = await req(AUDIT, 'PATCH', `/cells/${cellId}/draft-resolutions/${rowId}`, sd, { title: 'Audit M1 Draft (edited)' });
   r.check('draft can be edited -> 200', draftPatch.status === 200 && /edited/.test(draftPatch.j.title || ''), draftPatch);
 
+  // Editing the resolution must nullify votes cast on the old wording.
+  const castVote = await req(AUDIT, 'POST', `/cells/${cellId}/vote-records`, aj, { domain: 'Space Law', vote: 'yea' });
+  r.check('setup: a member with standing casts a vote', castVote.status === 200, castVote);
+  const reedit = await req(AUDIT, 'PATCH', `/cells/${cellId}/draft-resolutions/${rowId}`, sd, { text: 'MOTION: changed wording' });
+  r.check('editing the resolution is accepted', reedit.status === 200, reedit);
+  r.check('votes on the old wording are cleared', count(DB_AUDIT, 'vote_records', `cell_id='${cellId}'`) === 0);
+  const nullified = sqlRows(DB_AUDIT, `SELECT votes_nullified FROM draft_resolutions WHERE id=${rowId};`)[0];
+  r.check('the draft is flagged votes_nullified', nullified && Number(nullified.votes_nullified) === 1, nullified);
+
   // versions + implementing circles (dedicated child route)
   // redraft confirmations are now persisted and enforced server-side
   await req(AUDIT, 'POST', `/cells/${cellId}/draft-resolutions/${rowId}/confirm`, sd);

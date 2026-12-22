@@ -51,6 +51,7 @@ node docs\audit\suite\m14-competence-settings.mjs  rem competence, settings, rec
 node docs\audit\suite\m15-ui-surfaces.mjs   rem whole-app boot & render
 node docs\audit\suite\m16-security-matrix.mjs      rem the authorization matrix
 node docs\audit\suite\m17-participation.mjs rem participation follows domains
+node docs\audit\suite\m18-vstf-appeal.mjs rem vSTF appeal: self restore + jSTF hold
 ```
 
 Standing checks against the live application:

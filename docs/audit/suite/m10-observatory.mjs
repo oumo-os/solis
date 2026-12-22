@@ -28,6 +28,9 @@ async function main() {
   const pubList = await req(AUDIT, 'GET', '/observatory/publications');
   r.check('a pending publication is not in the public list',
     pubList.status === 200 && !list(pubList).some(p => String(p.id) === String(pubId)), list(pubList).map(p => p.title));
+  const bsMember = await req(AUDIT, 'GET', '/bootstrap', os);
+  r.check('a pending publication does not leak through bootstrap',
+    !(bsMember.j.publications || []).some(p => String(p.id) === String(pubId)), (bsMember.j.publications || []).map(p => p.title));
   const pending = await req(AUDIT, 'GET', '/observatory/publications/pending', sd);
   r.check('the steward sees the pending queue',
     pending.status === 200 && list(pending).some(p => String(p.id) === String(pubId)), pending);

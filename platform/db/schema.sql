@@ -553,7 +553,8 @@ CREATE TABLE IF NOT EXISTS projects (
   title    TEXT,
   lead     TEXT,
   progress INTEGER,
-  role     TEXT
+  role     TEXT,
+  circle   TEXT            -- supervising circle (governance decisions need its steward)
 );
 
 CREATE TABLE IF NOT EXISTS project_domains (

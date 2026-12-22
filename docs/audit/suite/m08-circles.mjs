@@ -96,10 +96,18 @@ async function main() {
   const founderRow = sqlRows(DB_AUDIT, "SELECT member_id,status FROM circle_roster WHERE circle_id='audit-m8-circle' AND status='active';");
   r.check('the founder is on the new circle roster',
     founderRow.length === 1 && founderRow[0].member_id === 'os', founderRow);
+  const founderCircles = sqlRows(DB_AUDIT, "SELECT circle FROM user_circles WHERE user_id='os' AND circle='Audit M8 Circle';");
+  r.check('the seated founder is mirrored into user_circles by the circle name',
+    founderCircles.length === 1, founderCircles);
   const creatorRoster = await req(AUDIT, 'POST', '/circles/audit-m8-circle/roster', os, { member_id: 'os', name: 'Oumo Samuel', status: 'active' });
-  r.check('the founder can seat themselves on the new circle -> 201', creatorRoster.status === 201, creatorRoster);
+  r.check('re-seating an already-active member is refused -> 409', creatorRoster.status === 409, creatorRoster);
+  r.check('no duplicate active roster row is created',
+    count(DB_AUDIT, 'circle_roster', "circle_id='audit-m8-circle' AND member_id='os' AND status='active'") === 1);
   const app2 = await req(AUDIT, 'POST', '/circle-applications', yd, { circle_id: 'audit-m8-circle', motivation: 'M8 join' });
   r.check('another member can apply to the new circle', app2.status === 201, app2);
+  sql(DB_AUDIT, "UPDATE circles SET meta='{\"maxMembers\":1}' WHERE id='audit-m8-circle';");
+  const capAdd = await req(AUDIT, 'POST', '/circles/audit-m8-circle/roster', os, { member_id: 'mn', name: 'Mensah Naa', status: 'active' });
+  r.check('the roster write honors maxMembers -> 409', capAdd.status === 409, capAdd);
   for (let i = 0; i < 3; i++) await req(AUDIT, 'GET', '/bootstrap', sd);   // runs the integrity engine
   const seated = count(DB_AUDIT, 'circle_roster', "circle_id='audit-m8-circle' AND status='active'");
   r.check('the new circle gains stewards (founder or vetted applicant)', seated >= 1,

@@ -24,6 +24,13 @@ async function main() {
   r.check('a single user can be read', one.status === 200 && one.j.id === 'sd', one);
   r.check('the single-user payload carries no password hash',
     one.j && !one.j.password_hash && !one.j.passwordHash, one.j);
+  const leakedEmail = (users.j || []).filter(u => u.id !== 'zk' && u.email);
+  r.check("other members' emails are not exposed in the user list", leakedEmail.length === 0, leakedEmail.map(u => u.id));
+  const leakedAttempts = (users.j || []).filter(u => u.failed_attempts !== undefined && u.failed_attempts !== null);
+  r.check('the failed-login ledger is not exposed', leakedAttempts.length === 0, leakedAttempts.map(u => u.id));
+  const selfU = (users.j || []).find(u => u.id === 'zk');
+  r.check('a member still sees their own email', !!(selfU && selfU.email), selfU && selfU.email);
+  r.check('a single other-user read hides their email', one.j && !one.j.email, one.j && one.j.email);
 
   // ── 2. the participant projection the UI renders ──────────────────────
   const bs = await req(AUDIT, 'GET', '/bootstrap', zk);

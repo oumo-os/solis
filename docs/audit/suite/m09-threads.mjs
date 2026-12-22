@@ -31,6 +31,14 @@ async function main() {
   r.check('replies are readable', replies.status === 200 && replies.j.length === 1, replies);
   const edit = await req(AUDIT, 'PATCH', '/threads/audit-m9-thread/replies/' + (replies.j[0] && replies.j[0].id), os, { text: 'Audit M9 reply (edited)' });
   r.check('the author can edit their reply -> 200', edit.status === 200, edit);
+  const replyCount = sqlRows(DB_AUDIT, "SELECT replies FROM threads WHERE id='audit-m9-thread';")[0];
+  r.check('the thread reply counter tracks the replies', Number(replyCount.replies) === 1, replyCount);
+  const foreignEdit = await req(AUDIT, 'PATCH', '/threads/audit-m9-thread/replies/' + replies.j[0].id, sd, { text: 'hijack' });
+  r.check("another member cannot edit someone else's reply -> 403", foreignEdit.status === 403, foreignEdit);
+  const delRep = await req(AUDIT, 'DELETE', '/threads/audit-m9-thread/replies/' + replies.j[0].id, os);
+  r.check('the author can delete their reply -> 200', delRep.status === 200, delRep);
+  const replyCount2 = sqlRows(DB_AUDIT, "SELECT replies FROM threads WHERE id='audit-m9-thread';")[0];
+  r.check('the reply counter drops after deletion', Number(replyCount2.replies) === 0, replyCount2);
 
   // ── 3. endorsement (regression for F2) ────────────────────────────────
   const end = await req(AUDIT, 'POST', '/threads/audit-m9-thread/endorsement', sd);

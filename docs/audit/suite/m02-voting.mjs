@@ -157,6 +157,37 @@ async function main() {
   const close2 = await req(AUDIT, 'POST', `/cells/${cellId}/debate/close`, os);
   r.check('a non-roster member cannot close a debate -> 403', close2.status === 403, close2);
 
+  // ── 8. an exact tie never passes ──────────────────────────────────────
+  // Equal effective weights on both sides: the server must read a tie as
+  // failed, matching the panel's "Yea must exceed 50%".
+  sql(DB_AUDIT, "UPDATE user_competence SET ws=1000 WHERE domain='Remote Sensing' AND user_id IN ('zk','mt');");
+  const tieCell = (await req(AUDIT, 'POST', '/proposals/direct', sd, { title: 'Audit M2 Tie Cell', description: 'tie', domain: 'Remote Sensing' })).j.cellId;
+  sql(DB_AUDIT, `UPDATE cells SET participants=2 WHERE id='${tieCell}';`);
+  const tieDraft = await req(AUDIT, 'POST', `/cells/${tieCell}/draft-resolutions`, sd, { res_id: 9101, title: 'Tie Draft', text: 'MOTION: tie', action: 'Policy', votes_nullified: 0 });
+  await req(AUDIT, 'POST', `/cells/${tieCell}/draft-resolutions/${tieDraft.j.id}/submit`, sd);
+  await req(AUDIT, 'POST', `/cells/${tieCell}/vote-records`, zk, { domain: 'Remote Sensing', vote: 'yea' });
+  await req(AUDIT, 'POST', `/cells/${tieCell}/vote-records`, mt, { domain: 'Remote Sensing', vote: 'nay' });
+  const tieClose = await req(AUDIT, 'POST', `/cells/${tieCell}/debate/close`, sd);
+  r.check('an exact tie does not pass (Yea must exceed 50%)',
+    tieClose.j && tieClose.j.outcome === 'failed' && Number(tieClose.j.yea) === Number(tieClose.j.nay),
+    tieClose.j);
+
+  // ── 9. abstentions do not count toward quorum ────────────────────────
+  // 1 yea + 2 abstain, quorum 2: only the yea is a vote, so the result is pending.
+  const absCell = (await req(AUDIT, 'POST', '/proposals/direct', sd, { title: 'Audit M2 Abstain Cell', description: 'abstain', domain: 'Remote Sensing' })).j.cellId;
+  sql(DB_AUDIT, `UPDATE cells SET participants=3 WHERE id='${absCell}';`);
+  const absDraft = await req(AUDIT, 'POST', `/cells/${absCell}/draft-resolutions`, sd, { res_id: 9102, title: 'Abstain Draft', text: 'MOTION: abstain', action: 'Policy', votes_nullified: 0 });
+  await req(AUDIT, 'POST', `/cells/${absCell}/draft-resolutions/${absDraft.j.id}/submit`, sd);
+  await req(AUDIT, 'POST', `/cells/${absCell}/vote-records`, zk, { domain: 'Remote Sensing', vote: 'yea' });
+  await req(AUDIT, 'POST', `/cells/${absCell}/vote-records`, mt, { domain: 'Remote Sensing', vote: 'abstain' });
+  await req(AUDIT, 'POST', `/cells/${absCell}/vote-records`, bo, { domain: 'Remote Sensing', vote: 'abstain' });
+  const absClose = await req(AUDIT, 'POST', `/cells/${absCell}/debate/close`, sd);
+  r.check('abstentions do not count toward quorum (1 yea, 2 abstain, quorum 2 -> pending)',
+    absClose.j && absClose.j.outcome === 'pending' && Number(absClose.j.voters) === 1 && Number(absClose.j.quorum) === 2,
+    absClose.j);
+  const deferred = sqlRows(DB_AUDIT, `SELECT text FROM governance_events WHERE type='cell-crystallisation-deferred' AND text LIKE '%Audit M2 Abstain Cell%' ORDER BY date DESC LIMIT 1;`)[0];
+  r.check('a below-quorum close is recorded as deferred, not passed/failed', !!deferred, deferred);
+
   r.save();
   process.exit(r.failures.length ? 1 : 0);
 }

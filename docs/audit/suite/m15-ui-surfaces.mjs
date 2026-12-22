@@ -218,6 +218,17 @@ async function main() {
   r.check('the participant count is derived from the payload',
     partStats && partStats.includes(String(bs.j.participants.length)), { partStats, expected: bs.j.participants.length });
 
+  // the vSTF appeal surface is wired end to end
+  r.check('the vSTF appeal actions are defined',
+    typeof sandbox.openVstfAppealModal === 'function' && typeof sandbox.confirmVstfAppeal === 'function'
+      && sandbox.SolisApi && typeof sandbox.SolisApi.appealVstf === 'function', {
+      open: typeof sandbox.openVstfAppealModal, confirm: typeof sandbox.confirmVstfAppeal,
+      client: sandbox.SolisApi && typeof sandbox.SolisApi.appealVstf
+    });
+  r.check('both vSTF views expose an Appeal control',
+    (spaHtml.match(/onclick="openVstfAppealModal\(\)"/g) || []).length >= 2,
+    (spaHtml.match(/onclick="openVstfAppealModal\(\)"/g) || []).length);
+
   r.save();
   process.exit(r.failures.length ? 1 : 0);
 }

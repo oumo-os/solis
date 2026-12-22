@@ -72,6 +72,13 @@ async function main() {
   r.check('the interest ranking is stored with its scores',
     intRows.length === 2 && intRows.every(x => Number(x.rank) >= 1 && Number(x.interest) > 0), intRows);
 
+  // ── 6. token expiry is enforced (same-day, not just past dates) ───────
+  const expTok = await login(AUDIT, 'bo@solis.local');
+  const pastIso = new Date(Date.now() - 3600 * 1000).toISOString().replace(/\.\d{3}Z$/, '.000Z');
+  sql(DB_AUDIT, `UPDATE auth_tokens SET expires_at='${pastIso}' WHERE token='${expTok}';`);
+  const expired = await req(AUDIT, 'GET', '/auth/me', expTok);
+  r.check('a token past its expiry is rejected -> 401', expired.status === 401, { pastIso, status: expired.status });
+
   r.save();
   process.exit(r.failures.length ? 1 : 0);
 }

@@ -511,7 +511,10 @@ async function voteRoutes(req, res, reqUrl, method) {
   // identity comes from the session token, not the request body
   const initials = String(user.initials || body.initials || '').trim();
   const vote = ['yea', 'nay', 'abstain'].includes(body.vote) ? body.vote : 'abstain';
-  const ws = Math.max(0, Number(body.ws) || 0);
+  // weight is the member's own recorded standing, never a client-supplied
+  // number: a forged body.ws must not inflate a vote.
+  const comp = await dbGet('SELECT ws, wh FROM user_competence WHERE user_id = ? AND domain = ? LIMIT 1', [user.id, body.domain]);
+  const ws = comp ? Math.max(0, Math.max(Number(comp.ws) || 0, Number(comp.wh) || 0)) : 0;
 
   await dbRun('DELETE FROM vote_records WHERE cell_id = ? AND domain = ? AND initials = ?', [cellId, body.domain, initials]);
   await dbRun('INSERT INTO vote_records (cell_id, domain, name, initials, ws, vote) VALUES (?,?,?,?,?,?)', [cellId, body.domain, body.name ?? null, initials, ws, vote]);
@@ -526,7 +529,7 @@ async function voteRoutes(req, res, reqUrl, method) {
     r.yea = Number(r.yea); r.nay = Number(r.nay); r.abst = Number(r.abst);
     totalYea += r.yea; totalNay += r.nay; totalAbst += r.abst;
     await dbRun(`INSERT INTO cell_votes (cell_id, domain, yea, nay, total) VALUES (?,?,?,?,?)
-      ON CONFLICT(cell_id, domain) DO UPDATE SET yea=excluded.yea, nay=excluded.nay, total=excluded.total`, [cellId, r.domain, r.yea, r.nay, r.yea + r.nay]);
+      ON DUPLICATE KEY UPDATE yea=VALUES(yea), nay=VALUES(nay), total=VALUES(total)`, [cellId, r.domain, r.yea, r.nay, r.yea + r.nay]);
   }
   const summary = { yea: totalYea, nay: totalNay, abstain: totalAbst };
   await dbRun('REPLACE INTO cell_vote_summary (cell_id, summary) VALUES (?,?)', [cellId, JSON.stringify(summary)]);

@@ -1,5 +1,5 @@
 // api-client.js — granular REST client for the Solis database prototype.
-// Mirrors server.mjs routes. All functions return Promises; responses carry
+// Mirrors the platform API routes. All functions return Promises; responses carry
 // __status so callers can branch on HTTP codes.
 var SolisApi = (function() {
   var BASE = 'api/';
@@ -282,6 +282,10 @@ var SolisApi = (function() {
     return req('POST', 'cells/' + cellId + '/vstf-assessment', payload);
   }
 
+  function appealVstf(cellId, payload) {
+    return req('POST', 'cells/' + cellId + '/vstf-appeal', payload || {});
+  }
+
   function stfEvidenceList(cellId) {
     return req('GET', 'cells/' + cellId + '/evidence');
   }
@@ -437,6 +441,10 @@ var SolisApi = (function() {
     });
   }
 
+  function deleteInboxItem(itemId) {
+    return req('DELETE', 'inbox/' + itemId);
+  }
+
   function saveCircleApplication(app) {
     if (!app || !app.id) return Promise.resolve(null);
     return req('POST', 'circle-applications', {
@@ -527,6 +535,7 @@ var SolisApi = (function() {
     addThread: addThread,
     addCellMessage: addCellMessage,
     saveInboxItem: saveInboxItem,
+    deleteInboxItem: deleteInboxItem,
     saveCircleApplication: saveCircleApplication,
     saveProjectApplication: saveProjectApplication,
     saveGovernanceEntry: saveGovernanceEntry,
@@ -553,6 +562,7 @@ var SolisApi = (function() {
     fileVstfAssessment: fileVstfAssessment,
     stfEvidenceList: stfEvidenceList,
     stfEvidenceCreate: stfEvidenceCreate,
+    appealVstf: appealVstf,
     spawnPastf: spawnPastf,
     filePastfReview: filePastfReview,
     reportJstf: reportJstf,

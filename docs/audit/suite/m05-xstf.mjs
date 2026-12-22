@@ -59,11 +59,15 @@ async function main() {
   r.check('default task ladder is seeded', tasks === 7, { tasks });
   const team = count(DB_AUDIT, 'cell_team', `cell_id='${xId}'`);
   r.check('named team is seated', team === 1, { team });
+  const teamUid = sqlRows(DB_AUDIT, `SELECT user_id FROM cell_team WHERE cell_id='${xId}';`)[0];
+  r.check('seated team members carry their resolved user id', teamUid && teamUid.user_id === 'aj', teamUid);
   r.check('spawning twice -> 409', (await req(AUDIT, 'POST', `/cells/${astfId}/spawn-xstf`, sd, { title: 'again' })).status === 409);
 
   // ── 3. deliverables ───────────────────────────────────────────────────
   const del = await req(AUDIT, 'POST', `/cells/${xId}/submit-deliverable`, sd, { title: 'Audit M5 deliverable', content: 'content' });
   r.check('a deliverable can be filed -> 201', del.status === 201 && !!del.j.deliverableId, del);
+  const foreignDel = await req(AUDIT, 'POST', `/cells/${xId}/submit-deliverable`, os, { title: 'foreign', content: 'x' });
+  r.check('a non-team, non-steward member cannot file a deliverable -> 403', foreignDel.status === 403, foreignDel);
   const rev = await req(AUDIT, 'POST', `/cells/${xId}/review-deliverable`, sd, { deliverableId: del.j.deliverableId, decision: 'revision', comment: 'needs work' });
   r.check('a deliverable can be sent back for revision -> 200', rev.status === 200, rev);
   const afterRev = sqlRows(DB_AUDIT, `SELECT status FROM cells WHERE id='${xId}';`)[0];

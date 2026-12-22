@@ -100,6 +100,22 @@ async function main() {
     r.check(`anonymous GET /${t} does not leak records`, ok, { table: t, status: res.status });
   }
 
+  // ── 7. generic writes: cells and content ownership ───────────────────
+  const anyCell = sqlRows(DB_AUDIT, 'SELECT id FROM cells LIMIT 1;')[0];
+  const cellPatch = await req(AUDIT, 'PATCH', '/cells/' + anyCell.id, os, { status: 'Tampered' });
+  const cellNow = sqlRows(DB_AUDIT, `SELECT status FROM cells WHERE id='${anyCell.id}';`)[0];
+  r.check('an ordinary member cannot rewrite a cell record -> 401/403',
+    !(cellPatch.status === 200 && cellNow && cellNow.status === 'Tampered'), { status: cellPatch.status, cellNow });
+
+  const ownThread = await req(AUDIT, 'POST', '/threads', os, { id: 'm16-own-thread', title: 'M16 own thread', body: 'x', author: 'Ordinary Member', submitter_id: 'os', visibility: 'public' });
+  const ownEdit = await req(AUDIT, 'PATCH', '/threads/m16-own-thread', os, { title: 'M16 edited' });
+  r.check('a member can edit their own thread', ownEdit.status === 200 && ownEdit.j && ownEdit.j.title === 'M16 edited', { ownThread, ownEdit });
+  const otherEdit = await req(AUDIT, 'PATCH', '/threads/m16-own-thread', zk, { title: 'hijacked' });
+  r.check("another member cannot edit someone else's thread -> 401/403", otherEdit.status === 403, otherEdit);
+
+  const pubWrite = await req(AUDIT, 'POST', '/publications', os, { id: 'm16-pub', title: 'x' });
+  r.check('an ordinary member cannot write curated records -> 401/403', pubWrite.status === 403, pubWrite);
+
   r.save();
   process.exit(r.failures.length ? 1 : 0);
 }

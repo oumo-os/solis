@@ -1,7 +1,7 @@
 <?php
 error_reporting(0);
 ini_set('display_errors', '0');
-// api.php — Solis Commons database prototype server (PHP port of server.mjs)
+// api.php — Solis Commons database prototype server (PHP)
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET,POST,PUT,PATCH,DELETE,OPTIONS');
@@ -31,11 +31,9 @@ function legacyHash($pw) { return hash('sha256', (string)$pw); }
 function isLegacyHash($s) { return preg_match('/^[0-9a-f]{64}$/', $s ?: ''); }
 function hashPw($pw) { if (defined('PASSWORD_ARGON2ID')) return password_hash($pw, PASSWORD_ARGON2ID, ['memory_cost' => 65536, 'time_cost' => 4, 'threads' => 3]); return password_hash($pw, PASSWORD_BCRYPT); }
 function verifyPw($pw, $stored) { if (!$stored) return false; if (strpos($stored, '$argon2') === 0 || strpos($stored, '$2y$') === 0) return password_verify($pw, $stored); if (isLegacyHash($stored)) return hash_equals(legacyHash($pw), $stored); return false; }
-$rateBuckets = [];
-function rateLimit($key, $max, $windowMs) { global $rateBuckets; $now = (int)(microtime(true) * 1000); if (!isset($rateBuckets[$key]) || ($now - $rateBuckets[$key]['t'] > $windowMs)) $rateBuckets[$key] = ['n' => 0, 't' => $now]; $rateBuckets[$key]['n']++; $rateBuckets[$key]['t'] = $now; return $rateBuckets[$key]['n'] > $max ? (int)ceil(($rateBuckets[$key]['t'] + $windowMs - $now) / 1000) : null; }
-// Persistent limiter: the in-memory buckets above reset every request,
-// so sustained abuse was never actually throttled. This one counts in the
-// database per key per window. Returns retry-after seconds or null.
+// Persistent limiter: in-memory buckets reset every request, so sustained
+// abuse was never actually throttled. This one counts in the database per
+// key per window. Returns retry-after seconds or null.
 function rateLimitDb($key, $max, $windowSec) {
     dbRun('CREATE TABLE IF NOT EXISTS rate_limits (`key` VARCHAR(255) PRIMARY KEY, hits INT NOT NULL DEFAULT 0, window_start DATETIME NOT NULL)');
     $now = time(); $winStart = date('Y-m-d H:i:s', $now - ($now % $windowSec));
@@ -59,7 +57,7 @@ function getAuthHeader() {
     }
     return '';
 }
-function authUser() { $h = getAuthHeader(); if (!preg_match('/^Bearer\s+(.+)$/i', $h, $m)) return null; $u = dbGet('SELECT u.* FROM auth_tokens t JOIN users u ON u.id = t.user_id WHERE t.token = ? AND t.expires_at > NOW()', [$m[1]]); if ($u) maybeLiftSanctions($u['id'] ?? null); return $u; }
+function authUser() { $h = getAuthHeader(); if (!preg_match('/^Bearer\s+(.+)$/i', $h, $m)) return null; $u = dbGet('SELECT u.* FROM auth_tokens t JOIN users u ON u.id = t.user_id WHERE t.token = ? AND t.expires_at > ?', [$m[1], gmdate('Y-m-d\TH:i:s') . '.000Z']); if ($u) maybeLiftSanctions($u['id'] ?? null); return $u; }
 function isSteward($userId) { if (!$userId) return false; $ust = dbGet('SELECT status FROM users WHERE id = ?', [$userId]); if ($ust && in_array($ust['status'] ?? '', ['Restricted', 'Suspended'], true)) return false; return (bool)dbGet("SELECT 1 FROM circle_roster WHERE member_id = ? AND status = 'active'", [$userId]); }
 function assertActiveMember($user) { if (!$user) return; $st = $user['status'] ?? ''; if ($st === 'Restricted' || $st === 'Suspended') send(403, ['error' => $st === 'Suspended' ? 'Activity frozen pending jSTF resolution' : 'Activity restricted pending jSTF investigation']); if ($st === 'Guest') send(403, ['error' => 'Guest privilege level — read and appeal only']); }
 function syncTargetRestriction($userId, $restricted, $severity, $caseId = null) {
@@ -108,9 +106,9 @@ if ($method === 'POST' && $cleanPath === '/auth/login') {
     }
     if ($user['failed_attempts']) dbRun('UPDATE users SET failed_attempts = 0 WHERE id = ?', [$user['id']]);
     if (isLegacyHash($user['password_hash'])) { dbRun('UPDATE users SET password_hash = ? WHERE id = ?', [hashPw($pw), $user['id']]); $user['password_hash'] = null; }
-    $token = genToken(); $expires = date('Y-m-d\TH:i:s.000\Z', time() + 86400);
+    $token = genToken(); $expires = gmdate('Y-m-d\TH:i:s', time() + 86400) . '.000Z';
     dbRun('INSERT INTO auth_tokens (user_id, token, expires_at) VALUES (?,?,?)', [$user['id'], $token, $expires]);
-    dbRun('DELETE FROM auth_tokens WHERE user_id = ? AND expires_at <= NOW()', [$user['id']]);
+    dbRun('DELETE FROM auth_tokens WHERE user_id = ? AND expires_at <= ?', [$user['id'], gmdate('Y-m-d\TH:i:s') . '.000Z']);
     unset($user['password_hash']);
     send(200, ['token' => $token, 'user' => $user]);
 }
@@ -133,7 +131,7 @@ if ($method === 'POST' && $cleanPath === '/auth/register') {
     dbRun('INSERT INTO users (id,name,initials,email,location,bio,essay,joined,status,is_current,password_hash) VALUES (?,?,?,?,?,?,?,?,?,0,?)',
         [$id, $name, $initials, strtolower((string)$email), $body->location ?? '', $body->bio ?? '', $body->essay ?? '', date('Y-m-d'), 'Active', hashPw((string)$password)]);
     $token = genToken();
-    dbRun('INSERT INTO auth_tokens (user_id, token, expires_at) VALUES (?,?,?)', [$id, $token, date('Y-m-d\TH:i:s.000\Z', time() + 86400)]);
+    dbRun('INSERT INTO auth_tokens (user_id, token, expires_at) VALUES (?,?,?)', [$id, $token, gmdate('Y-m-d\TH:i:s', time() + 86400) . '.000Z']);
     $u = dbGet('SELECT * FROM users WHERE id = ?', [$id]); unset($u['password_hash']);
     send(201, ['token' => $token, 'user' => $u]);
 }
@@ -167,7 +165,7 @@ if ($cleanPath === '/bootstrap' && $method === 'GET') {
     $users = dbAll('SELECT * FROM users');
     $tok = null; $h = getAuthHeader();
     if (preg_match('/^Bearer\s+(.+)$/i', $h, $m)) $tok = $m[1];
-    $currentRow = $tok ? dbGet('SELECT u.* FROM auth_tokens t JOIN users u ON u.id = t.user_id WHERE t.token = ? AND t.expires_at > ?', [$tok, date('Y-m-d\TH:i:s.000\Z')]) : null;
+    $currentRow = $tok ? dbGet('SELECT u.* FROM auth_tokens t JOIN users u ON u.id = t.user_id WHERE t.token = ? AND t.expires_at > ?', [$tok, gmdate('Y-m-d\TH:i:s') . '.000Z']) : null;
     $isSteward = isSteward($currentRow['id'] ?? null);
     // The integrity engine is not a read: it commissions vSTFs, seats vetted
     // successors and accepts applications. It runs on its own endpoint
@@ -494,13 +492,14 @@ if ($cleanPath === '/bootstrap' && $method === 'GET') {
     $inboxRows = $cuid ? dbAll('SELECT * FROM inbox WHERE user_id = ?', [$cuid]) : [];
     $inbox = array_map(function($i) use ($actByInbox, $metaByInbox) { return ['id' => $i['id'], 'type' => $i['type'], 'title' => $i['title'], 'desc' => $i['desc'], 'time' => $i['time'], 'badge' => $i['badge'], 'unread' => (bool)$i['unread'], 'detail' => pJson($i['detail'] ?? null) ?? $i['detail'], 'nav' => $i['nav'], 'userId' => $i['user_id'] ?? null, 'actions' => array_map(function($a) { return ['label' => $a['label'], 'style' => $a['style'], 'action' => $a['action']]; }, $actByInbox[$i['id']] ?? []), 'meta' => array_map(function($m) { return ['label' => $m['label'], 'value' => $m['value']]; }, $metaByInbox[$i['id']] ?? [])]; }, $inboxRows);
     $authorByPub = groupBy(dbAll('SELECT * FROM publication_authors'), 'publication_id');
-    $publications = array_map(function($p) use ($authorByPub) { return ['id' => $p['id'], 'title' => $p['title'], 'journal' => $p['journal'], 'date' => $p['date'], 'views' => $p['views'], 'downloads' => $p['downloads'], 'type' => $p['type'], 'abstract' => $p['abstract'], 'tags' => pJson($p['tags'] ?? null) ?: [], 'authors' => array_values(array_map(function($a) { return $a['author']; }, $authorByPub[$p['id']] ?? []))]; }, dbAll('SELECT * FROM publications'));
+    $pubRows = dbAll('SELECT * FROM publications'); if (!$isSteward) $pubRows = array_values(array_filter($pubRows, function($p) { return ($p['status'] ?? 'approved') === 'approved'; }));
+    $publications = array_map(function($p) use ($authorByPub) { return ['id' => $p['id'], 'title' => $p['title'], 'journal' => $p['journal'], 'date' => $p['date'], 'views' => $p['views'], 'downloads' => $p['downloads'], 'type' => $p['type'], 'abstract' => $p['abstract'], 'tags' => pJson($p['tags'] ?? null) ?: [], 'authors' => array_values(array_map(function($a) { return $a['author']; }, $authorByPub[$p['id']] ?? []))]; }, $pubRows);
     $news = array_map(function($n) { return ['title' => $n['title'], 'time' => $n['time'], 'source' => $n['source']]; }, dbAll('SELECT * FROM news'));
     $library = array_map(function($l) { return ['id' => $l['id'], 'title' => $l['title'], 'category' => $l['category'], 'itemType' => $l['item_type'], 'domain' => $l['domain'], 'link' => $l['link'], 'curatedBy' => $l['curated_by']]; }, dbAll('SELECT * FROM library_items ORDER BY id DESC'));
     $events = array_map(function($e) { return ['title' => $e['title'], 'date' => $e['date'], 'location' => $e['location']]; }, dbAll('SELECT * FROM events'));
     $opportunities = array_map(function($o) { return ['title' => $o['title'], 'deadline' => $o['deadline'], 'type' => $o['type']]; }, dbAll('SELECT * FROM opportunities'));
     $domByProject = groupBy(dbAll('SELECT * FROM project_domains'), 'project_id');
-    $projects = array_map(function($p) use ($domByProject) { return ['id' => $p['id'], 'title' => $p['title'], 'lead' => $p['lead'], 'progress' => $p['progress'], 'role' => $p['role'], 'domains' => array_values(array_map(function($d) { return $d['domain']; }, $domByProject[$p['id']] ?? []))]; }, dbAll('SELECT * FROM projects'));
+    $projects = array_map(function($p) use ($domByProject) { return ['id' => $p['id'], 'title' => $p['title'], 'lead' => $p['lead'], 'progress' => $p['progress'], 'role' => $p['role'], 'circle' => $p['circle'] ?? null, 'domains' => array_values(array_map(function($d) { return $d['domain']; }, $domByProject[$p['id']] ?? []))]; }, dbAll('SELECT * FROM projects'));
     $exitReasonLabels = []; foreach (dbAll('SELECT * FROM exit_reason_labels') as $r) $exitReasonLabels[$r['key']] = $r['label'];
     $ss = dbGet('SELECT * FROM system_settings WHERE id = 1') ?: [];
     $jstfDomainsRaw = $ss['jstf_domains'] ?? '[]'; $jstfDomains = pJson(is_string($jstfDomainsRaw) ? $jstfDomainsRaw : json_encode($jstfDomainsRaw)) ?: []; if (!is_array($jstfDomains)) $jstfDomains = [];
@@ -591,6 +590,37 @@ if ($cleanPath === '/circle-applications' && $method === 'POST') {
     logCircleActivity($acId, ($user['name'] ?? 'A member') . ' applied to the succession queue (#' . $qn . ')', 'membership');
     send(201, ['ok' => true, 'id' => $appId, 'queuePosition' => $qn]);
 }
+// Project applications are decided by a steward of the supervising circle:
+// the project's own circle first, then the circle that owns the project cell.
+if (preg_match('/^\/project-applications\/([^\/]+)\/(accept|reject)$/', $cleanPath, $m)) {
+    if ($method !== 'POST') send(405, ['error' => 'Method not allowed']);
+    $user = authUser(); if (!$user) send(401, ['error' => 'Unauthorized']); assertActiveMember($user);
+    $appId = urldecode($m[1]); $decision = $m[2];
+    $ap = dbGet('SELECT * FROM project_applications WHERE id = ?', [$appId]);
+    if (!$ap) send(404, ['error' => 'Not found']);
+    if (($ap['status'] ?? '') !== 'pending') send(409, ['error' => 'Application already decided']);
+    $supId = null;
+    if (!empty($ap['project_name'])) {
+        $pj = dbGet('SELECT circle FROM projects WHERE title = ? LIMIT 1', [$ap['project_name']]);
+        if (!empty($pj['circle'])) { $cr = dbGet('SELECT id FROM circles WHERE id = ? OR name = ? LIMIT 1', [$pj['circle'], $pj['circle']]); $supId = $cr['id'] ?? null; }
+    }
+    if (!$supId && !empty($ap['cell_id'])) {
+        $pc = dbGet('SELECT circle FROM cells WHERE id = ?', [$ap['cell_id']]);
+        if (!empty($pc['circle'])) { $cr2 = dbGet('SELECT id FROM circles WHERE id = ? OR name = ? LIMIT 1', [$pc['circle'], $pc['circle']]); $supId = $cr2['id'] ?? null; }
+    }
+    if (!$supId) send(400, ['error' => 'Project is not linked to a supervising circle']);
+    if (!dbGet("SELECT 1 FROM circle_roster WHERE circle_id = ? AND member_id = ? AND status = 'active'", [$supId, $user['id']])) send(403, ['error' => 'Only a steward of the supervising circle may decide']);
+    $status = $decision === 'accept' ? 'accepted' : 'rejected';
+    dbRun('UPDATE project_applications SET status = ? WHERE id = ?', [$status, $appId]);
+    if ($decision === 'accept' && !empty($ap['cell_id']) && dbGet('SELECT 1 FROM cells WHERE id = ?', [$ap['cell_id']])) {
+        $aul = !empty($ap['initials']) ? dbGet('SELECT id FROM users WHERE initials = ? LIMIT 1', [$ap['initials']]) : null;
+        if (!$aul && !empty($ap['applicant'])) $aul = dbGet('SELECT id FROM users WHERE name = ? LIMIT 1', [$ap['applicant']]);
+        if (!dbGet('SELECT 1 FROM cell_team WHERE cell_id = ? AND (user_id = ? OR initials = ?)', [$ap['cell_id'], $aul['id'] ?? null, $ap['initials'] ?? ''])) {
+            dbRun('INSERT INTO cell_team (cell_id, name, initials, role, user_id) VALUES (?,?,?,?,?)', [$ap['cell_id'], $ap['applicant'], $ap['initials'], $ap['proposed_role'] ?? 'Contributor', $aul['id'] ?? null]);
+        }
+    }
+    send(200, ['ok' => true, 'id' => $appId, 'status' => $status]);
+}
 // Platform statistics are derived from the live tables. The seeded stats
 // snapshot carried invented figures ("200+ resources", "38 events") and was
 // published to anyone who asked for /stats.
@@ -641,18 +671,17 @@ function participationDomains($cellId, $cell = null) {
     return array_values(array_unique(array_filter(array_map('trim', $doms))));
 }
 
-// A member's standing in one domain: their weighted standing, or their hard
-// claim when they carry no weighted one.
+// A member's standing in one domain is perceived competence (Ws) only.
+// Wh is a claim: self-declaration records it, but it carries vote weight only
+// after a vSTF verifies it and sets Ws (declaration -> vSTF -> Wh -> Ws).
 // One canonical vote weight. The platform's rule is
 //   effective = Ws x domain share x mandate multiplier
 // and the crystallisation decision must read the same number the panel shows.
 function memberStanding($userId, $domain) {
-    $row = dbGet('SELECT ws, wh FROM user_competence WHERE user_id = ? AND domain = ? LIMIT 1', [$userId, $domain]);
+    $row = dbGet('SELECT ws FROM user_competence WHERE user_id = ? AND domain = ? LIMIT 1', [$userId, $domain]);
     if (!$row) return null;
     $ws = (int)($row['ws'] ?? 0);
-    $wh = (int)($row['wh'] ?? 0);
-    if ($ws <= 0 && $wh <= 0) return null;
-    return max($ws, $wh);
+    return $ws > 0 ? $ws : null;
 }
 
 // The single canonical vote weight: Ws x domain share x mandate multiplier.
@@ -704,6 +733,24 @@ function effectiveVoteWeight($userId, $domain, $cellId, $ws) {
 // derived fields out of client hands.
 function resourceWriteGuard($table, $method, $id, $user, $body = null) {
     $steward = isSteward($user['id']);
+    if ($table === 'cells') {
+        // Generic cell writes never bypass the governed endpoints: a sealed
+        // STF cell stays writable only by the readers its dedicated routes
+        // admit, and every other cell write is a steward act. (Without this
+        // any active member could PATCH a jSTF/aSTF row's status, resolution
+        // or meta directly.)
+        $cid = $id !== null ? (string)$id : (is_object($body) ? (string)($body->id ?? '') : '');
+        if ($cid !== '') {
+            $cc = dbGet('SELECT type, blind FROM cells WHERE id = ?', [$cid]);
+            if ($cc && !empty($cc['blind']) && in_array($cc['type'] ?? '', ['jSTF Cell', 'xSTF Cell', 'vSTF Cell', 'aSTF Cell'], true)) {
+                $ct = $cc['type'];
+                $ok = ($ct === 'vSTF Cell') ? vstfReader($cid, $user) : (($ct === 'xSTF Cell') ? jstfProbeReader($cid, $user) : jstfTeamMember($cid, $user));
+                if (!$ok) send(403, ['error' => 'This sealed record is written only through its governed endpoints']);
+            }
+        }
+        if (!$steward) send(403, ['error' => 'Steward access required']);
+        return;
+    }
     if ($table === 'users') {
         if ($method === 'POST') send(403, ['error' => 'Members are created through registration, not this route']);
         if ($method === 'DELETE') send(403, ['error' => 'Members are never deleted — set the member to Former']);
@@ -720,7 +767,7 @@ function resourceWriteGuard($table, $method, $id, $user, $body = null) {
     if ($table === 'governance_ledger' && !$steward)
         send(403, ['error' => 'Steward access required']);
     if ($table === 'inbox') {
-        if ($method !== 'PATCH' && $method !== 'PUT') send(403, ['error' => 'Inbox items are delivered by the platform']);
+        if (!in_array($method, ['PATCH', 'PUT', 'DELETE'], true)) send(403, ['error' => 'Inbox items are delivered by the platform']);
         if ($id !== null) {
             $own = dbGet('SELECT * FROM inbox WHERE id = ?', [$id]);
             if (!$own || (string)($own['user_id'] ?? '') !== (string)$user['id'])
@@ -732,13 +779,42 @@ function resourceWriteGuard($table, $method, $id, $user, $body = null) {
         unset($body->member_count);
     }
     if ($table === 'project_applications' && $body !== null && is_object($body)) {
-        // Server-authoritative: always pending, stamped with today's date.
+        // Server-authoritative: identity from the session, always pending,
+        // stamped with today's date.
+        $body->applicant = $user['name'] ?? $user['initials'];
+        $body->initials = $user['initials'] ?? null;
         $body->status = 'pending';
         $body->applied_date = date('Y-m-d');
     }
     if ($table === 'threads' && $body !== null && is_object($body)) {
         // Engagement counters are maintained by their own routes.
         foreach (['endorsements', 'replies', 'likes', 'shares', 'pinned'] as $c) unset($body->$c);
+    }
+    // Content is authored, not anybody's to rewrite: a member edits only their
+    // own threads; curated records (orgs, publications, projects, events,
+    // news, opportunities) are steward-managed.
+    if ($table === 'threads' && in_array($method, ['PATCH', 'PUT', 'DELETE'], true) && $id !== null) {
+        $own = dbGet('SELECT submitter_id, author FROM threads WHERE id = ?', [$id]);
+        $mine = $own && ((!empty($own['submitter_id']) && (string)$own['submitter_id'] === (string)$user['id'])
+            || (empty($own['submitter_id']) && (string)($own['author'] ?? '') === (string)($user['name'] ?? $user['initials'])));
+        // Editing a thread belongs to its author; a steward may only remove
+        // one (moderation), never rewrite another member's words.
+        if (!$mine && !($steward && $method === 'DELETE')) send(403, ['error' => 'You may only edit your own threads']);
+    }
+    if (in_array($table, ['organisations', 'publications', 'projects', 'events', 'news', 'opportunities'], true) && in_array($method, ['POST', 'PATCH', 'PUT', 'DELETE'], true) && !$steward) {
+        send(403, ['error' => 'Steward access required']);
+    }
+    // A project with a supervising circle belongs to that circle's stewards,
+    // not to any steward: management follows supervision.
+    if ($table === 'projects') {
+        $sup = null;
+        if ($id !== null) { $prow = dbGet('SELECT circle FROM projects WHERE id = ?', [$id]); $sup = $prow['circle'] ?? null; }
+        if (!$sup && is_object($body) && !empty($body->circle)) $sup = (string)$body->circle;
+        if ($sup) {
+            $cr = dbGet('SELECT id FROM circles WHERE id = ? OR name = ? LIMIT 1', [$sup, $sup]);
+            $supId = $cr['id'] ?? null;
+            if ($supId && !dbGet("SELECT 1 FROM circle_roster WHERE circle_id = ? AND member_id = ? AND status = 'active'", [$supId, $user['id']])) send(403, ['error' => 'Only a steward of the supervising circle may manage this project']);
+        }
     }
 }
 
@@ -753,7 +829,8 @@ function seatCircleSteward($circleId, $userId, $reason = 'circle-founded') {
     dbRun("INSERT INTO circle_roster (circle_id, member_id, name, initials, color, ws, status, joined, last_active, `left`, left_reason, top_domain) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         [$circleId, $userId, $u['name'], $u['initials'], 'var(--navy-light)', (int)($top['ws'] ?? 0), 'active', date('M Y'), 'just now', null, null, $top['domain'] ?? null]);
     dbRun("UPDATE circles SET members = (SELECT COUNT(*) FROM circle_roster WHERE circle_id = ? AND status = 'active') WHERE id = ?", [$circleId, $circleId]);
-    dbRun("INSERT INTO user_circles (user_id, circle, status, since, kind) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE status = VALUES(status), since = VALUES(since), kind = VALUES(kind)", [$userId, $u['name'], 'Active', date('M Y'), 'roster']);
+    $cnameRow = dbGet('SELECT name FROM circles WHERE id = ?', [$circleId]); $cname = $cnameRow['name'] ?? $circleId;
+    dbRun("INSERT INTO user_circles (user_id, circle, status, since, kind) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE status = VALUES(status), since = VALUES(since), kind = VALUES(kind)", [$userId, $cname, 'Active', date('M Y'), 'roster']);
     logCircleActivity($circleId, $u['name'] . ' joined as founding steward', 'membership');
     return 1;
 }
@@ -782,8 +859,11 @@ foreach ($routes as $r) {
                 send(200, $allT);
             }
             if ($r['table'] === 'users') {
-                if ($id !== null) { $row = dbGet('SELECT * FROM users WHERE id = ?', [$id]); if (!$row) send(404, ['error' => 'Not found']); unset($row['password_hash']); send(200, $row); }
-                send(200, array_map(function($u) { unset($u['password_hash']); return $u; }, dbAll('SELECT * FROM users')));
+                // Credential and contact hygiene: hashes, the failed-login
+                // ledger and other members' emails never leave the server.
+                $redactU = function($u) use ($tgu) { unset($u['password_hash'], $u['failed_attempts']); if ((string)($u['id'] ?? '') !== (string)($tgu['id'] ?? '')) unset($u['email']); return $u; };
+                if ($id !== null) { $row = dbGet('SELECT * FROM users WHERE id = ?', [$id]); if (!$row) send(404, ['error' => 'Not found']); send(200, $redactU($row)); }
+                send(200, array_map($redactU, dbAll('SELECT * FROM users')));
             }
             // Raw cell/stf rows carry judicial identity in meta/source/title.
             // Blind judicial rows are invisible to anyone off the team.
@@ -845,6 +925,12 @@ foreach ($routes as $r) {
                         ['evt-circle-' . preg_replace('/[^A-Za-z0-9_-]/', '_', strval($body->id)), 'circle-created', (string)($body->name ?? ''), date('Y-m-d'), 'Circle founded with ' . $seated . ' founding steward', (string)($wu['name'] ?? $wu['initials'])]);
                 }
             }
+            // Project domains are their own table (bootstrap reads them there);
+            // the projects row cannot hold them, so sync them explicitly.
+            if ($ok && $r['table'] === 'projects' && is_array($body->domains ?? null)) {
+                dbRun('DELETE FROM project_domains WHERE project_id = ?', [strval($body->id)]);
+                foreach ($body->domains as $pd) { $pdn = trim((string)(is_array($pd) ? ($pd['name'] ?? '') : $pd)); if ($pdn !== '') dbRun('INSERT INTO project_domains (project_id, domain) VALUES (?,?)', [strval($body->id), $pdn]); }
+            }
             send($ok ? 201 : 409, ['ok' => (bool)$ok, 'id' => $body->id]);
         }
         if ($method === 'PATCH' || $method === 'PUT') {
@@ -856,6 +942,10 @@ foreach ($routes as $r) {
             if ($r['table'] === 'circles') $body = normalizeCircleSave($body, $row);
             resourceWriteGuard($r['table'], 'PATCH', $id, $eu, $body);
             updateRow($r['table'], $body, $id);
+            if ($r['table'] === 'projects' && $id !== null && is_array($body->domains ?? null)) {
+                dbRun('DELETE FROM project_domains WHERE project_id = ?', [$id]);
+                foreach ($body->domains as $pd) { $pdn = trim((string)(is_array($pd) ? ($pd['name'] ?? '') : $pd)); if ($pdn !== '') dbRun('INSERT INTO project_domains (project_id, domain) VALUES (?,?)', [$id, $pdn]); }
+            }
             send(200, dbGet("SELECT * FROM {$r['table']} WHERE id = ?", [$id]));
         }
         if ($method === 'DELETE') { $du = authUser(); if (!$du) send(401, ['error' => 'Unauthorized']); assertActiveMember($du); if ($r['table'] === 'circles') send(403, ['error' => 'Circles close through disbandment, not deletion']); resourceWriteGuard($r['table'], 'DELETE', $id, $du); $out = dbRun("DELETE FROM {$r['table']} WHERE id = ?", [$id]); send($out->affectedRows ? 200 : 404, ['ok' => $out->affectedRows > 0]); }
@@ -946,6 +1036,8 @@ foreach ($childDefs as $d) {
             $skipAssert = false;
             if ($d['child'] === 'thread_replies' && $method === 'POST') {
                 $pt0 = dbGet('SELECT * FROM threads WHERE id = ?', [$parentId]);
+                // You cannot reply to a thread you cannot read.
+                if ($pt0 && !jstfCanSeeThread($wuser, $pt0)) send(403, ['error' => 'You cannot reply to this thread']);
                 if ($pt0 && ($pt0['badge'] ?? '') === 'b-judicial') {
                     $p0 = jstfThreadParty($wuser, $pt0);
                     if (!$p0) send(403, ['error' => 'Not a party to this case']);
@@ -1059,11 +1151,29 @@ foreach ($childDefs as $d) {
             if ($d['child'] === 'thread_replies' && !empty($body->id)) array_unshift($entries, ['id', $body->id]);
             $keys = array_merge([$d['parentKey']], array_map(function($e) { return $e[0]; }, $entries));
             $vals = array_merge([$parentId], array_map(function($e) { return bindVal($e[1]); }, $entries));
+            if ($d['child'] === 'circle_roster') {
+                $rmid = trim((string)($body->member_id ?? '')); $rstat = (string)($body->status ?? 'active');
+                if ($rmid !== '' && $rstat === 'active') {
+                    if (dbGet("SELECT 1 FROM circle_roster WHERE circle_id = ? AND member_id = ? AND status = 'active'", [$parentId, $rmid]))
+                        send(409, ['error' => 'Member is already an active steward of this circle']);
+                    $cmCap = pJson(dbGet('SELECT meta FROM circles WHERE id = ?', [$parentId])['meta'] ?? null) ?: [];
+                    $maxCap = (int)($cmCap['maxMembers'] ?? 0);
+                    if ($maxCap > 0) { $nCap = (int)(dbGet("SELECT COUNT(*) AS n FROM circle_roster WHERE circle_id = ? AND status = 'active'", [$parentId])['n'] ?? 0); if ($nCap >= $maxCap) send(409, ['error' => 'Circle is at capacity (' . $maxCap . ')']); }
+                }
+            }
             dbRun("INSERT INTO {$d['child']} (" . implode(',', $keys) . ") VALUES (" . implode(',', array_fill(0, count($keys), '?')) . ")", $vals);
             if ($d['child'] === 'cell_team') dbRun('UPDATE cells SET participants = (SELECT COUNT(*) FROM cell_team WHERE cell_id = ?) WHERE id = ? AND type = ?', [$parentId, $parentId, 'jSTF Cell']);
-            // The circle's member count is derived from its live roster, never
-            // written by hand (the seeder follows the same rule).
-            if ($d['child'] === 'circle_roster') dbRun("UPDATE circles SET members = (SELECT COUNT(*) FROM circle_roster WHERE circle_id = ? AND status = 'active') WHERE id = ?", [$parentId, $parentId]);
+            if ($d['child'] === 'thread_replies') dbRun('UPDATE threads SET replies = (SELECT COUNT(*) FROM thread_replies WHERE thread_id = ?) WHERE id = ?', [$parentId, $parentId]);
+            // The circle's member count is derived from its live roster, and a
+            // seated steward is mirrored into user_circles (bootstrap reads it).
+            if ($d['child'] === 'circle_roster') {
+                dbRun("UPDATE circles SET members = (SELECT COUNT(*) FROM circle_roster WHERE circle_id = ? AND status = 'active') WHERE id = ?", [$parentId, $parentId]);
+                $rmid2 = trim((string)($body->member_id ?? ''));
+                if ($rmid2 !== '' && (string)($body->status ?? 'active') === 'active') {
+                    $rcn = dbGet('SELECT name FROM circles WHERE id = ?', [$parentId])['name'] ?? null;
+                    if ($rcn) dbRun("INSERT INTO user_circles (user_id, circle, status, since, kind) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE status = VALUES(status), kind = VALUES(kind)", [$rmid2, $rcn, 'Active', date('M Y'), 'roster']);
+                }
+            }
             if ($d['child'] === 'vote_records') {
                 // Vote aggregates are the only source the vote panel and the
                 // crystallisation decision read. Recompute them here — the
@@ -1090,8 +1200,8 @@ foreach ($childDefs as $d) {
         }
         if (preg_match($childIdRe, $cleanPath, $cm)) {
             $childId = urldecode($cm[2]);
-            if ($method === 'PATCH' || $method === 'PUT') { $body = readBody(); $cols = array_filter(array_map(function($c) { return $c['Field']; }, dbAll("SHOW COLUMNS FROM `{$d['child']}`")), function($c) { return $c !== 'id'; }); $entries = []; foreach ((array)$body as $k => $v) { if (in_array($k, $cols)) $entries[] = [$k, $v]; } if (!$entries) send(200, dbGet("SELECT * FROM {$d['child']} WHERE id = ?", [$childId])); $sets = array_map(function($e) { return $e[0] . ' = ?'; }, $entries); dbRun("UPDATE {$d['child']} SET " . implode(', ', $sets) . " WHERE id = ?", array_merge(array_map(function($e) { return bindVal($e[1]); }, $entries), [$childId])); if ($d['child'] === 'circle_roster') { $rc = dbGet('SELECT circle_id FROM circle_roster WHERE id = ?', [$childId]); if ($rc) dbRun("UPDATE circles SET members = (SELECT COUNT(*) FROM circle_roster WHERE circle_id = ? AND status = 'active') WHERE id = ?", [$rc['circle_id'], $rc['circle_id']]); } send(200, dbGet("SELECT * FROM {$d['child']} WHERE id = ?", [$childId])); }
-            if ($method === 'DELETE') { $out = dbRun("DELETE FROM {$d['child']} WHERE id = ?", [$childId]); if ($d['child'] === 'cell_team') dbRun('UPDATE cells SET participants = (SELECT COUNT(*) FROM cell_team WHERE cell_id = ?) WHERE id = ? AND type = ?', [$parentId, $parentId, 'jSTF Cell']); if ($d['child'] === 'circle_roster') dbRun("UPDATE circles SET members = (SELECT COUNT(*) FROM circle_roster WHERE circle_id = ? AND status = 'active') WHERE id = ?", [$parentId, $parentId]); send($out->affectedRows ? 200 : 404, ['ok' => $out->affectedRows > 0]); }
+            if ($method === 'PATCH' || $method === 'PUT') { if ($d['child'] === 'thread_replies') { $rr = dbGet('SELECT author, initials FROM thread_replies WHERE id = ?', [$childId]); $rmine = $rr && ((string)($rr['author'] ?? '') === (string)($wuser['name'] ?? $wuser['initials']) || ((string)($rr['initials'] ?? '') !== '' && (string)$rr['initials'] === (string)($wuser['initials'] ?? ''))); if (!$rmine) send(403, ['error' => 'You may only edit your own replies']); } $body = readBody(); $cols = array_filter(array_map(function($c) { return $c['Field']; }, dbAll("SHOW COLUMNS FROM `{$d['child']}`")), function($c) { return $c !== 'id'; }); $entries = []; foreach ((array)$body as $k => $v) { if (in_array($k, $cols)) $entries[] = [$k, $v]; } if (!$entries) send(200, dbGet("SELECT * FROM {$d['child']} WHERE id = ?", [$childId])); $sets = array_map(function($e) { return $e[0] . ' = ?'; }, $entries); dbRun("UPDATE {$d['child']} SET " . implode(', ', $sets) . " WHERE id = ?", array_merge(array_map(function($e) { return bindVal($e[1]); }, $entries), [$childId])); if ($d['child'] === 'draft_resolutions') { $edited = array_map(function($e) { return $e[0]; }, $entries); if (array_intersect($edited, ['title', 'text', 'action'])) { $ssN = dbGet('SELECT vote_nullify_on_edit FROM system_settings WHERE id = 1') ?: []; if ((int)($ssN['vote_nullify_on_edit'] ?? 1) === 1) { dbRun('DELETE FROM vote_records WHERE cell_id = ?', [$parentId]); dbRun('DELETE FROM cell_votes WHERE cell_id = ?', [$parentId]); dbRun('DELETE FROM cell_vote_summary WHERE cell_id = ?', [$parentId]); dbRun('UPDATE draft_resolutions SET votes_nullified = 1 WHERE id = ?', [$childId]); } } } if ($d['child'] === 'circle_roster') { $rc = dbGet('SELECT circle_id FROM circle_roster WHERE id = ?', [$childId]); if ($rc) dbRun("UPDATE circles SET members = (SELECT COUNT(*) FROM circle_roster WHERE circle_id = ? AND status = 'active') WHERE id = ?", [$rc['circle_id'], $rc['circle_id']]); } send(200, dbGet("SELECT * FROM {$d['child']} WHERE id = ?", [$childId])); }
+            if ($method === 'DELETE') { if ($d['child'] === 'thread_replies') { $rr2 = dbGet('SELECT author, initials FROM thread_replies WHERE id = ?', [$childId]); $rmine2 = $rr2 && ((string)($rr2['author'] ?? '') === (string)($wuser['name'] ?? $wuser['initials']) || ((string)($rr2['initials'] ?? '') !== '' && (string)$rr2['initials'] === (string)($wuser['initials'] ?? ''))); if (!$rmine2 && !isSteward($wuser['id'])) send(403, ['error' => 'You may only delete your own replies']); } $out = dbRun("DELETE FROM {$d['child']} WHERE id = ?", [$childId]); if ($d['child'] === 'cell_team') dbRun('UPDATE cells SET participants = (SELECT COUNT(*) FROM cell_team WHERE cell_id = ?) WHERE id = ? AND type = ?', [$parentId, $parentId, 'jSTF Cell']); if ($d['child'] === 'thread_replies') dbRun('UPDATE threads SET replies = (SELECT COUNT(*) FROM thread_replies WHERE thread_id = ?) WHERE id = ?', [$parentId, $parentId]); if ($d['child'] === 'circle_roster') dbRun("UPDATE circles SET members = (SELECT COUNT(*) FROM circle_roster WHERE circle_id = ? AND status = 'active') WHERE id = ?", [$parentId, $parentId]); send($out->affectedRows ? 200 : 404, ['ok' => $out->affectedRows > 0]); }
             send(405, ['error' => 'Method not allowed']);
         }
         send(405, ['error' => 'Method not allowed']);
@@ -1297,7 +1407,9 @@ if (preg_match('/^\/cells\/([^\/]+)\/debate\/close$/', $cleanPath, $m) && $metho
     $totalMembers = (int)($tmRow['n'] ?? 0);
     if ($totalMembers <= 0) $totalMembers = (int)($cell['participants'] ?? 0) ?: 8;
     $quorumReq = (int)ceil($totalMembers * 2 / 3);
-    $voterRow = dbGet('SELECT COUNT(DISTINCT user_id) AS n FROM vote_records WHERE cell_id = ?', [$cellId]);
+    // Quorum counts cast yea/nay votes only: an abstention is a count, not a
+    // vote (matches the vote panel and the weight specification).
+    $voterRow = dbGet("SELECT COUNT(DISTINCT COALESCE(user_id, initials)) AS n FROM vote_records WHERE cell_id = ? AND vote IN ('yea','nay')", [$cellId]);
     $voters = (int)($voterRow['n'] ?? 0);
     $evtStem = 'evt-crystal-' . preg_replace('/[^A-Za-z0-9_-]/', '_', $cellId);
     if ($voters < $quorumReq) {
@@ -1307,7 +1419,8 @@ if (preg_match('/^\/cells\/([^\/]+)\/debate\/close$/', $cleanPath, $m) && $metho
         send(200, ['ok' => true, 'status' => $cell['status'], 'outcome' => 'pending',
                    'yea' => $yea, 'nay' => $nay, 'voters' => $voters, 'quorum' => $quorumReq]);
     }
-    $outcome = $nay > $yea ? 'failed' : 'passed';
+    // Yea must exceed 50% of yea+nay: a tie never passes (matches the panel).
+    $outcome = $yea > $nay ? 'passed' : 'failed';
     if ($cell['status'] === 'crystallised') { $ex = dbGet('SELECT id FROM governance_events WHERE id LIKE ?', [$evtStem . '%']); if ($ex) send(200, ['ok' => true, 'status' => 'crystallised', 'already' => true, 'outcome' => $outcome, 'yea' => $yea, 'nay' => $nay]); }
     $r = pJson($cell['resolution'] ?? '{}') ?: []; if (($r['status'] ?? '') === 'Draft' || ($r['status'] ?? '') === 'Submitted') $r['status'] = 'Crystallised'; $r['outcome'] = $outcome;
     dbRun("UPDATE cells SET status = 'crystallised', resolution = ? WHERE id = ?", [json_encode($r), $cellId]);
@@ -1680,7 +1793,7 @@ if (preg_match('/^\/cells\/([^\/]+)\/spawn-xstf$/', $cleanPath, $m)) {
     $defTasks = [['id'=>'t0','label'=>'STF formulation','status'=>'pending','locked'=>true],['id'=>'t1','label'=>'Mandate comprehension','status'=>'pending','locked'=>false],['id'=>'t2','label'=>'Research & drafting','status'=>'pending','locked'=>false],['id'=>'t3','label'=>'Internal review','status'=>'pending','locked'=>false],['id'=>'t4','label'=>'Circle review cycle','status'=>'pending','locked'=>false],['id'=>'t5','label'=>'Finalisation','status'=>'pending','locked'=>false],['id'=>'t6','label'=>'Dissolve STF','status'=>'pending','locked'=>true]];
     $xs = ['type' => 'xstf-execution', 'astfId' => $afId, 'originCellId' => $as2['originCellId'] ?? null, 'circleName' => $as2['circleName'] ?? $af['circle'] ?? '', 'authority' => ['basis' => 'astf-resolution', 'ref' => $afId, 'extraRefs' => $authorityRefs], 'mandateRefs' => $mandateRefs, 'citedContent' => $citedContent, 'commissionedBy' => $user['name'] ?? $user['initials'], 'commissionedAt' => date('Y-m-d\TH:i:s.000\Z')];
     dbRun('INSERT INTO cells (id, type, title, status, participants, circle, blind, commissioned_by, source, resolution, meta, deliverable_specs, progress, deadline) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', [$xId, 'xSTF Cell', $title, 'Active', count($team) ?: 3, $xs['circleName'], $blind, $afId, json_encode($xs), json_encode(['status' => 'In Progress']), json_encode(['tasks' => $defTasks, 'objectives' => []]), json_encode($dSpecs), 0, $deadline]);
-    foreach ($team as $t) dbRun('INSERT INTO cell_team (cell_id, name, initials, role) VALUES (?,?,?,?)', [$xId, (string)($t->name ?? ''), (string)($t->initials ?? ''), (string)($t->role ?? 'Team Member')]);
+    foreach ($team as $t) { $tn = (string)($t->name ?? ''); $ti = (string)($t->initials ?? ''); $tu = $tn !== '' ? dbGet('SELECT id FROM users WHERE name = ?', [$tn]) : null; if (!$tu && $ti !== '') $tu = dbGet('SELECT id FROM users WHERE initials = ?', [$ti]); dbRun('INSERT INTO cell_team (cell_id, name, initials, role, user_id) VALUES (?,?,?,?,?)', [$xId, $tn, $ti, (string)($t->role ?? 'Team Member'), $tu['id'] ?? null]); }
     foreach ($defTasks as $dt) dbRun('INSERT INTO cell_tasks (cell_id, task_id, label, status, locked, assignee) VALUES (?,?,?,?,?,?)', [$xId, $dt['id'], $dt['label'], $dt['status'], $dt['locked'] ? 1 : 0, null]);
     dbRun('INSERT INTO stfs (id, type, purpose, circle, bucket, status, title, deadline) VALUES (?,?,?,?,?,?,?,?)', ['stf-' . $xId, 'xSTF', $title, $xs['circleName'], 'active', 'Active', $title, $deadline]);
     send(201, ['ok' => true, 'xstfId' => $xId]);
@@ -1694,6 +1807,9 @@ if (preg_match('/^\/cells\/([^\/]+)\/submit-deliverable$/', $cleanPath, $m)) {
     $csrc = pJson($cell['source'] ?? '{}') ?: [];
     // Isolated investigator paths: only the assigned investigator files here.
     if (($csrc['type'] ?? '') === 'jstf-investigation' && !jstfTeamMember($cId, $user)) send(403, ['error' => 'Only the assigned investigator may file on this path']);
+    // An execution probe is filed by its seated team or, for non-judicial
+    // work, a steward — never by an arbitrary member.
+    if (($csrc['type'] ?? '') !== 'jstf-investigation' && !jstfTeamMember($cId, $user) && !isSteward($user['id'])) send(403, ['error' => 'Only the assigned team or a steward may file on this probe']);
     $body = readBody(); $title = trim((string)($body->title ?? '')); if (!$title) send(400, ['error' => 'title required']);
     $content = trim((string)($body->content ?? '')); $meta = pJson($cell['meta'] ?? '{}') ?: [];
     $dels = $meta['deliverables'] ?? [];
@@ -1894,6 +2010,7 @@ if (preg_match('/^\/cells\/([^\/]+)\/spawn-vstf$/', $cleanPath, $m)) {
     // One open claim per candidate per host: completed claims never block a
     // re-verification, and different candidates never block each other.
     $candName0 = trim((string)($body->candidateName ?? '')); $candIni0 = trim((string)($body->candidateInitials ?? ''));
+    $candUser = vstfResolveCandidate($candName0, $candIni0);
     foreach (dbAll("SELECT id, status, source FROM cells WHERE type = 'vSTF Cell' AND commissioned_by = ? AND delib_type = ?", [$cId, $vt]) as $exRow) {
         if (($exRow['status'] ?? '') === 'Assessment Filed') continue;
         $exSrc = pJson($exRow['source'] ?? '{}') ?: [];
@@ -1918,6 +2035,20 @@ if (preg_match('/^\/cells\/([^\/]+)\/vstf-assessment$/', $cleanPath, $m)) {
     if (!$cell) send(404, ['error' => 'Not found']); if ($cell['type'] !== 'vSTF Cell') send(400, ['error' => 'Not a vSTF cell']);
     if ($cell['status'] === 'Assessment Filed') send(409, ['error' => 'Assessment already filed']);
     $body = readBody(); $meta = pJson($cell['meta'] ?? '{}') ?: []; $assessments = $meta['assessments'] ?? [];
+    if (in_array((string)$user['id'], array_map('strval', (array)($meta['excludeAssessors'] ?? [])), true)) send(403, ['error' => 'Prior assessors cannot sit on this appeal bench']);
+    // A third-party appeal's bench is held until jSTF approves reverification:
+    // the case is the authority that decides whether the verification is redone.
+    if (!empty($meta['awaitingJstf'])) {
+        $jthrRow = !empty($meta['jstfThreadId']) ? dbGet('SELECT jstf_cell_id FROM threads WHERE id = ?', [$meta['jstfThreadId']]) : null;
+        $jcaseId = $jthrRow ? ($jthrRow['jstf_cell_id'] ?? null) : null;
+        $jcase = $jcaseId ? dbGet('SELECT status, meta FROM cells WHERE id = ?', [$jcaseId]) : null;
+        // The decision is final only after the verdict's own aSTF audit has run:
+        // the case reaches a terminal status only when that audit is applied.
+        $terminal = $jcase && in_array($jcase['status'] ?? '', jstfTerminalStatuses(), true);
+        $reverify = false;
+        if ($terminal) { $jcm = pJson($jcase['meta'] ?? '{}') ?: []; foreach (($jcm['verdict']['systemActions'] ?? []) as $jac) { if (($jac['kind'] ?? '') === 'reverify_competences') { $reverify = true; break; } } }
+        if (!$reverify) send(403, ['error' => $terminal ? 'jSTF denied reverification for this appeal' : 'Awaiting jSTF decision on reverification']);
+    }
     // One member one assessment: keyed on user id, legacy name fallback.
     foreach ($assessments as $a) { if ((!empty($a['assessorId']) && $a['assessorId'] === $user['id']) || (empty($a['assessorId']) && ($a['assessor'] ?? '') === ($user['name'] ?? $user['initials']))) send(409, ['error' => 'You have already filed an assessment']); }
     $vt2 = $meta['type'] ?? (pJson($cell['source'] ?? '{}')['type'] ?? 'steward-candidacy');
@@ -1946,7 +2077,7 @@ if (preg_match('/^\/cells\/([^\/]+)\/vstf-assessment$/', $cleanPath, $m)) {
             // Competence claims verify for real — and only where earned: a
             // domain flips to verified only when a majority of assessors
             // evaluated it positively in their domainEvals.
-            $pos = [];
+            $pos = []; $adj = [];
             foreach ($assessments as $ax) {
                 $seenD = [];
                 foreach ((is_array($ax['domainEvals'] ?? null) ? $ax['domainEvals'] : []) as $ev) {
@@ -1954,11 +2085,30 @@ if (preg_match('/^\/cells\/([^\/]+)\/vstf-assessment$/', $cleanPath, $m)) {
                     if ($dn === '' || !empty($seenD[$dn])) continue; $seenD[$dn] = true;
                     $good = !empty($ev['evaluated']) || (($ev['verdict'] ?? '') === 'verified') || (isset($ev['adjusted']) && (int)$ev['adjusted'] > 0);
                     if ($good) $pos[$dn] = ($pos[$dn] ?? 0) + 1;
+                    if (isset($ev['adjusted'])) $adj[$dn][] = (int)$ev['adjusted'];
                 }
             }
             $need = (int)floor(count($assessments) / 2) + 1;
             $marked = [];
-            if ($cand) foreach (($meta['domains'] ?? []) as $dmn) { $dn = is_array($dmn) ? ($dmn['name'] ?? '') : (string)$dmn; if ($dn === '' || ($pos[$dn] ?? 0) < $need) continue; $up = dbRun('UPDATE user_competence SET verified = 1 WHERE user_id = ? AND domain = ?', [$cand['id'], $dn]); if ($up && $up->affectedRows > 0) $marked[] = $dn; }
+            if ($cand) foreach (($meta['domains'] ?? []) as $dmn) {
+                $dn = is_array($dmn) ? ($dmn['name'] ?? '') : (string)$dmn;
+                if ($dn === '' || ($pos[$dn] ?? 0) < $need) continue;
+                // Verification finalises competence: assessors may adjust Wh
+                // (optional); the perceived competence (Ws) that carries vote
+                // weight follows the verified Wh.
+                $curRow = dbGet('SELECT wh, ws, verified FROM user_competence WHERE user_id = ? AND domain = ?', [$cand['id'], $dn]);
+                $curWh = (int)($curRow['wh'] ?? 0);
+                // Snapshot the pre-verification claim so a self appeal can undo
+                // this close exactly (an appeal reopens the session as it was).
+                $res['preVerification'][$dn] = ['wh' => $curWh, 'ws' => (int)($curRow['ws'] ?? 0), 'verified' => (int)($curRow['verified'] ?? 0)];
+                $finalWh = !empty($adj[$dn]) ? (int)round(array_sum($adj[$dn]) / count($adj[$dn])) : $curWh;
+                $finalWh = max(0, min(3000, $finalWh));
+                // Convert a verified claim into perceived competence. With no
+                // claim to convert, keep the existing Ws rather than zeroing it.
+                if ($finalWh > 0) $up = dbRun('UPDATE user_competence SET verified = 1, wh = ?, ws = ? WHERE user_id = ? AND domain = ?', [$finalWh, $finalWh, $cand['id'], $dn]);
+                else $up = dbRun('UPDATE user_competence SET verified = 1 WHERE user_id = ? AND domain = ?', [$cand['id'], $dn]);
+                if ($up && $up->affectedRows > 0) $marked[] = $dn;
+            }
             $res['verifiedDomains'] = $marked;
             dbRun("UPDATE cells SET status = 'Assessment Filed', meta = ?, resolution = ? WHERE id = ?", [json_encode($meta), json_encode($res), $cId]);
             dbRun('INSERT INTO governance_events (id, type, circle, date, text, participant) VALUES (?,?,?,?,?,?)', ['evt-vstf-' . base_convert(time(), 10, 36) . '-' . substr(bin2hex(random_bytes(2)), 0, 4), 'vstf-competence', '', date('Y-m-d'), 'Competence verified for ' . $candLabel . ': ' . (implode(', ', $marked) ?: 'no matching domains') . ' (' . count($assessments) . ' assessments)', 'vSTF']);
@@ -1966,6 +2116,68 @@ if (preg_match('/^\/cells\/([^\/]+)\/vstf-assessment$/', $cleanPath, $m)) {
         dbRun("UPDATE stfs SET status = 'Completed', bucket = 'completed' WHERE id = ?", ['stf-' . $cId]);
     } else dbRun('UPDATE cells SET meta = ? WHERE id = ?', [json_encode($meta), $cId]);
     send(200, ['ok' => true, 'filed' => count($assessments), 'required' => $minA, 'complete' => count($assessments) >= $minA]);
+}
+
+// ═════════════════════════════════════════════════════════
+// vSTF APPEAL
+// ═════════════════════════════════════════════════════════
+// An appeal on a competence verification reopens the closed session as a new
+// vSTF on the same verification, seated by a fresh bench (the prior assessors
+// are excluded). A self appeal also undoes the close: Wh/Ws return to their
+// pre-verification values and the claims go unverified. A third-party appeal
+// leaves the verification intact and opens a jSTF case to approve or deny
+// reverification.
+if (preg_match('/^\/cells\/([^\/]+)\/vstf-appeal$/', $cleanPath, $m)) {
+    if ($method !== 'POST') send(405, ['error' => 'Method not allowed']);
+    // Appeals stay open to restricted, suspended and guest members.
+    $user = authUser(); if (!$user) send(401, ['error' => 'Unauthorized']);
+    $cId = urldecode($m[1]); $cell = dbGet('SELECT * FROM cells WHERE id = ?', [$cId]);
+    if (!$cell) send(404, ['error' => 'Not found']);
+    if (($cell['type'] ?? '') !== 'vSTF Cell') send(400, ['error' => 'Not a vSTF cell']);
+    if (($cell['status'] ?? '') !== 'Assessment Filed') send(400, ['error' => 'Only a completed verification can be appealed']);
+    foreach (dbAll("SELECT id, source FROM cells WHERE type = 'vSTF Cell' AND status <> 'Assessment Filed'") as $oc) {
+        $os = pJson($oc['source'] ?? '{}') ?: [];
+        if (($os['appealOf'] ?? null) === $cId) send(409, ['error' => 'An appeal on this verification is already open', 'vstfId' => $oc['id']]);
+    }
+    $src0 = pJson($cell['source'] ?? '{}') ?: []; $meta0 = pJson($cell['meta'] ?? '{}') ?: []; $res0 = pJson($cell['resolution'] ?? '{}') ?: [];
+    $cand = vstfResolveCandidate($src0['candidateName'] ?? $meta0['candidateName'] ?? '', $src0['candidateInitials'] ?? $meta0['candidateInitials'] ?? '', $src0['candidateId'] ?? $meta0['candidateId'] ?? null);
+    $candId = $cand['id'] ?? ($src0['candidateId'] ?? null);
+    $isSelf = $candId && (string)$candId === (string)$user['id'];
+    $body = readBody(); $reason = trim((string)($body->reason ?? ''));
+    $prior = []; foreach (($meta0['assessments'] ?? []) as $a0) { if (!empty($a0['assessorId'])) $prior[] = (string)$a0['assessorId']; }
+    $nId = 'vstf-' . base_convert(time(), 10, 36) . '-' . substr(bin2hex(random_bytes(2)), 0, 4);
+    $nsrc = $src0; $nsrc['appealOf'] = $cId; $nsrc['reopenedFrom'] = $cId; $nsrc['appealBy'] = $user['name'] ?? $user['initials']; $nsrc['appealSelf'] = $isSelf; $nsrc['appealedAt'] = date('Y-m-d\TH:i:s.000\Z');
+    $nmeta = ['candidateName' => $src0['candidateName'] ?? $meta0['candidateName'] ?? '', 'candidateInitials' => $src0['candidateInitials'] ?? $meta0['candidateInitials'] ?? '', 'domains' => $meta0['domains'] ?? [], 'assessments' => [], 'excludeAssessors' => array_values(array_unique($prior))];
+    dbRun('INSERT INTO cells (id, type, title, status, delib_type, participants, circle, commissioned_by, blind, source, resolution, meta) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', [$nId, 'vSTF Cell', 'vSTF · Appeal · ' . ($nmeta['candidateName'] ?: $cId), 'Pending Assessment', ($cell['delib_type'] ?: 'competence-claim'), (int)($cell['participants'] ?? 3) ?: 3, $cell['circle'] ?? '', $cId, 1, json_encode($nsrc), json_encode(['status' => 'Pending', 'score' => null, 'appealOf' => $cId]), json_encode($nmeta)]);
+    dbRun('INSERT INTO stfs (id, type, purpose, circle, bucket, status, title, deadline) VALUES (?,?,?,?,?,?,?,?)', ['stf-' . $nId, 'vSTF', 'Competence Verification Appeal', $cell['circle'] ?? '', 'active', 'Pending Assessment', 'vSTF Appeal · ' . ($nmeta['candidateName'] ?: $cId), date('Y-m-d', time() + vstfDurationDays() * 86400)]);
+    $res0['appeal'] = ['by' => $user['name'] ?? $user['initials'], 'self' => $isSelf, 'reason' => $reason, 'at' => date('Y-m-d\TH:i:s.000\Z'), 'reopenedAs' => $nId];
+    dbRun('UPDATE cells SET resolution = ? WHERE id = ?', [json_encode($res0), $cId]);
+    if ($isSelf) {
+        // Self appeal: undo the close. Restore the pre-verification claims and
+        // mark them unverified so they are re-earned by the new bench.
+        $pre = $res0['preVerification'] ?? []; $restored = 0;
+        if ($candId && $pre) {
+            foreach ($pre as $dn => $pv) {
+                $exr = dbGet('SELECT id FROM user_competence WHERE user_id = ? AND domain = ?', [$candId, $dn]);
+                if ($exr) { dbRun('UPDATE user_competence SET wh = ?, ws = ?, verified = 0 WHERE id = ?', [(int)($pv['wh'] ?? 0), (int)($pv['ws'] ?? 0), $exr['id']]); $restored++; }
+            }
+        } elseif ($candId) { dbRun('UPDATE user_competence SET verified = 0 WHERE user_id = ?', [$candId]); }
+        $note = $restored ? 'claims reset to pre-verification (' . $restored . ')' : 'claims marked unverified';
+    } else {
+        // Third-party appeal: competence stays verified. A jSTF case decides
+        // whether reverification happens, so the reopened bench is held until
+        // jSTF approves reverification (a steward escalates the intake).
+        $note = 'no candidate resolved; jSTF not opened';
+        if ($candId) {
+            list($thrId, $accum, $attached) = jstfRouteIntake('user:' . $candId, 'Anonymous Report — ' . ($nmeta['candidateName'] ?: $candId), 'Appeal of competence verification [' . $cId . '] by ' . ($user['name'] ?? $user['initials']) . ($reason ? ': ' . $reason : '') . '. jSTF to approve or deny reverification.');
+            $nmeta['awaitingJstf'] = true; $nmeta['jstfThreadId'] = $thrId;
+            $nsrc['jstfThreadId'] = $thrId;
+            dbRun('UPDATE cells SET source = ?, meta = ? WHERE id = ?', [json_encode($nsrc), json_encode($nmeta), $nId]);
+            $note = 'jSTF intake ' . $thrId . ($attached ? ' (attached to open case)' : '');
+        }
+    }
+    dbRun('INSERT INTO governance_events (id, type, circle, date, text, participant) VALUES (?,?,?,?,?,?)', ['evt-vstf-appeal-' . base_convert(time(), 10, 36) . '-' . substr(bin2hex(random_bytes(2)), 0, 4), 'vstf-appeal', (string)($cell['circle'] ?? ''), date('Y-m-d'), 'vSTF appeal on ' . $cId . ' reopened as ' . $nId . ' (' . ($isSelf ? 'self' : 'third-party') . ') — ' . $note, (string)($user['name'] ?? $user['initials'])]);
+    send(201, ['ok' => true, 'appealVstfId' => $nId, 'self' => $isSelf, 'note' => $note]);
 }
 
 // ═════════════════════════════════════════════════════════
@@ -2020,7 +2232,7 @@ if (preg_match('/^\/cells\/([^\/]+)\/spawn-pastf$/', $cleanPath, $m)) {
     $cId = urldecode($m[1]); $cell = dbGet('SELECT * FROM cells WHERE id = ?', [$cId]);
     if (!$cell) send(404, ['error' => 'Not found']);
     $ex = dbGet("SELECT id FROM cells WHERE type = 'p-aSTF Cell' AND commissioned_by = ?", [$cId]); if ($ex) send(409, ['error' => 'p-aSTF already spawned']);
-    $body = readBody(); $cn = trim((string)($body->circleName ?? $cell['circle'] ?? '')); $mr = (int)($body->minReviewers ?? 3);
+    $body = readBody(); $cn = trim((string)($body->circleName ?? $cell['circle'] ?? '')); $mr = max(1, min(20, (int)($body->minReviewers ?? 3)));
     if ($cn) { $tgt = dbGet('SELECT status FROM circles WHERE name = ? OR id = ?', [$cn, $cn]); if ($tgt && ($tgt['status'] ?? '') === 'Archived') send(403, ['error' => 'Circle is archived — no reviews']); }
     $pId = 'pastf-' . base_convert(time(), 10, 36) . '-' . substr(bin2hex(random_bytes(2)), 0, 4);
     $src = ['type' => 'periodic-review', 'sourceCellId' => $cId, 'sourceTitle' => $cell['title'] ?? '', 'circleName' => $cn, 'spawnedBy' => $user['name'] ?? $user['initials'], 'spawnedAt' => date('Y-m-d\TH:i:s.000\Z')];
@@ -2034,6 +2246,10 @@ if (preg_match('/^\/cells\/([^\/]+)\/pastf-review$/', $cleanPath, $m)) {
     $cId = urldecode($m[1]); $cell = dbGet('SELECT * FROM cells WHERE id = ?', [$cId]);
     if (!$cell) send(404, ['error' => 'Not found']); if ($cell['type'] !== 'p-aSTF Cell') send(400, ['error' => 'Not a p-aSTF cell']);
     if (!in_array($cell['status'] ?? '', ['Pending Review', 'Active'], true)) send(400, ['error' => 'Review is closed']);
+    // The audited circle is exempt from the p-aSTF pool: p-aSTF recruits from
+    // all members, but a circle's own stewards cannot review it.
+    $auditedCir = dbGet('SELECT id FROM circles WHERE name = ? OR id = ? LIMIT 1', [$cell['circle'] ?? '', $cell['circle'] ?? '']);
+    if ($auditedCir && dbGet("SELECT 1 FROM circle_roster WHERE circle_id = ? AND member_id = ? AND status = 'active'", [$auditedCir['id'], $user['id']])) send(403, ['error' => 'Members of the circle under review cannot sit on its p-aSTF']);
     $meta = pJson($cell['meta'] ?? '{}') ?: []; $reviews = $meta['reviews'] ?? [];
     foreach ($reviews as $r) { if ((!empty($r['reviewerId']) && $r['reviewerId'] === $user['id']) || (empty($r['reviewerId']) && ($r['reviewer'] ?? '') === ($user['name'] ?? $user['initials']))) send(409, ['error' => 'You have already filed a review']); }
     $body = readBody(); $cr = $body->circleRubric ?? new \stdClass();
@@ -2048,6 +2264,12 @@ if (preg_match('/^\/cells\/([^\/]+)\/pastf-review$/', $cleanPath, $m)) {
         $rep = min(5, max(0, (int)($mr->replaceability ?? 0))); $ind = min(5, max(0, (int)($mr->indispensable ?? 0)));
         return ['name' => $mr->name ?? '', 'initials' => $mr->initials ?? '', 'effectiveness' => $ef, 'stewardship' => $st, 'participation' => $pa, 'investment' => $inv, 'productivity' => $pr, 'roleFit' => $rf, 'memberTotal' => $ef + $st + $pa + $inv + $pr + $rf, 'replaceability' => $rep, 'indispensable' => $ind, 'knowledgeTransfer' => $rep > 3, 'jstfReferral' => $ind > 3];
     }, $mrs);
+    // A member review may only name actual stewards of the circle under
+    // review: otherwise a single review could refer any user to jSTF intake.
+    $circRow = dbGet('SELECT id FROM circles WHERE name = ? OR id = ? LIMIT 1', [$cell['circle'] ?? '', $cell['circle'] ?? '']);
+    $rosterNames = [];
+    if ($circRow) foreach (dbAll("SELECT u.name FROM circle_roster cr JOIN users u ON u.id = cr.member_id WHERE cr.circle_id = ? AND cr.status = 'active'", [$circRow['id']]) as $rn) $rosterNames[] = strtolower(trim((string)$rn['name']));
+    $pm = array_values(array_filter($pm, function($x) use ($rosterNames) { return in_array(strtolower(trim((string)($x['name'] ?? ''))), $rosterNames, true); }));
     $ht = trim((string)($body->healthTier ?? 'healthy'));
     if (!in_array($ht, ['healthy', 'watch', 'concern'])) send(400, ['error' => 'healthTier must be healthy, watch, or concern']);
     $notes = trim((string)($body->notes ?? ''));
@@ -3228,8 +3450,11 @@ if ($cleanPath === '/competence/declare-wh' && $method === 'POST') {
     if (!$domain) send(400, ['error' => 'domain required']); if ($wh < 0 || $wh > 3000) send(400, ['error' => 'wh must be between 0 and 3000']); if (!$evidence) send(400, ['error' => 'evidence required']);
     if (jstfActiveSanction($user['id'], 'ws_freeze')) send(403, ['error' => 'Ws frozen by jSTF sanction']);
     $ex = dbGet('SELECT id FROM user_competence WHERE user_id = ? AND domain = ?', [$user['id'], $domain]);
-    if ($ex) dbRun('UPDATE user_competence SET wh = ?, evidence = ?, verified = 0, kind = ?, ws = ? WHERE id = ?', [$wh, $evidence, 'self', $wh, $ex['id']]);
-    else dbRun('INSERT INTO user_competence (user_id, domain, wh, evidence, verified, kind, ws) VALUES (?,?,?,?,0,?,?)', [$user['id'], $domain, $wh, $evidence, 'self', $wh]);
+    // A declaration records the claim (Wh) and clears verification; it never
+    // writes Ws. Ws is set by a completed vSTF (adjustment optional), so
+    // self-declaration cannot become vote weight on its own.
+    if ($ex) dbRun('UPDATE user_competence SET wh = ?, evidence = ?, verified = 0, kind = ? WHERE id = ?', [$wh, $evidence, 'self', $ex['id']]);
+    else dbRun('INSERT INTO user_competence (user_id, domain, wh, evidence, verified, kind, ws) VALUES (?,?,?,?,0,?,?)', [$user['id'], $domain, $wh, $evidence, 'self', 0]);
     send(200, ['ok' => true, 'domain' => $domain, 'wh' => $wh, 'verified' => 0]);
 }
 if ($cleanPath === '/competence/verify-wh' && $method === 'POST') {
