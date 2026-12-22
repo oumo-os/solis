@@ -2126,7 +2126,7 @@ if (preg_match('/^\/cells\/([^\/]+)\/vstf-assessment$/', $cleanPath, $m)) {
                 // claim to convert, keep the existing Ws rather than zeroing it.
                 if ($finalWh > 0) $up = dbRun('UPDATE user_competence SET verified = 1, wh = ?, ws = ? WHERE user_id = ? AND domain = ?', [$finalWh, $finalWh, $cand['id'], $dn]);
                 else $up = dbRun('UPDATE user_competence SET verified = 1 WHERE user_id = ? AND domain = ?', [$cand['id'], $dn]);
-                if ($up && $up->affectedRows > 0) { $marked[] = $dn; logCompetence($cand['id'], $dn, 'verify', ['wh' => $curWh, 'ws' => $curWs, 'verified' => $curV], ['wh' => $finalWh > 0 ? $finalWh : $curWh, 'ws' => $finalWh > 0 ? $finalWh : $curWs, 'verified' => 1], $user, 'cell', $cId, 'vSTF verification'); }
+                if ($up) { $marked[] = $dn; logCompetence($cand['id'], $dn, 'verify', ['wh' => $curWh, 'ws' => $curWs, 'verified' => $curV], ['wh' => $finalWh > 0 ? $finalWh : $curWh, 'ws' => $finalWh > 0 ? $finalWh : $curWs, 'verified' => 1], $user, 'cell', $cId, 'vSTF verification'); }
             }
             $res['verifiedDomains'] = $marked; $res['completedAt'] = date('Y-m-d\TH:i:s.000\Z');
             dbRun("UPDATE cells SET status = 'Assessment Filed', meta = ?, resolution = ? WHERE id = ?", [json_encode($meta), json_encode($res), $cId]);
