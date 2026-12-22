@@ -2,7 +2,7 @@
 // Closed verification -> appeal reopens a fresh bench on the same verification.
 // Self appeal restores Wh/Ws to pre-verification and unverifies the claims;
 // a third-party appeal keeps the verification and holds the bench for jSTF.
-import { AUDIT, DB_AUDIT, req, login, sqlRows, Report } from './lib.mjs';
+import { AUDIT, DB_AUDIT, req, login, sqlRows, sql, Report } from './lib.mjs';
 
 const r = new Report('m18-vstf-appeal');
 
@@ -65,9 +65,15 @@ async function main() {
     { before, postVerify, restored });
   r.check('self appeal leaves the claims unverified', restored && Number(restored.verified) === 0, restored);
 
-  const reopened = sqlRows(DB_AUDIT, `SELECT status, source FROM cells WHERE id='${appeal1.j.appealVstfId}';`)[0];
+  const reopened = sqlRows(DB_AUDIT, `SELECT status, source, meta FROM cells WHERE id='${appeal1.j.appealVstfId}';`)[0];
   r.check('a fresh vSTF on the same verification is reopened',
     reopened && reopened.status === 'Pending Assessment' && /"appealOf"/.test(reopened.source || ''), reopened);
+  const reopenedMeta = JSON.parse((reopened && reopened.meta) || '{}');
+  r.check('the reopened session is prefilled with the prior aggregate',
+    !!(reopenedMeta.prefilled && reopenedMeta.prefilled.aggregate), reopenedMeta.prefilled);
+  r.check('prior assessor identities are prefilled when the setting allows',
+    Array.isArray(reopenedMeta.prefilled && reopenedMeta.prefilled.assessors) && reopenedMeta.prefilled.assessors.length >= 1,
+    reopenedMeta.prefilled && reopenedMeta.prefilled.assessors);
   const excl = await req(AUDIT, 'POST', `/cells/${appeal1.j.appealVstfId}/vstf-assessment`, sd, { domainEvals: evals, comment: 'prior' });
   r.check('a prior assessor cannot sit on the appeal bench -> 403', excl.status === 403, excl);
   const again = await req(AUDIT, 'POST', `/cells/${v1}/vstf-appeal`, os, {});
@@ -87,9 +93,14 @@ async function main() {
   await req(AUDIT, 'POST', `/cells/${v2}/vstf-assessment`, sd, { domainEvals: ev2, comment: 'm18 c' });
   await req(AUDIT, 'POST', `/cells/${v2}/vstf-assessment`, nc, { domainEvals: ev2, comment: 'm18 d' });
   const ajPost = sqlRows(DB_AUDIT, `SELECT wh, ws, verified FROM user_competence WHERE user_id='${ajRow.id}' AND domain='Space Law';`)[0];
+  sql(DB_AUDIT, "UPDATE system_settings SET vstf_appeal_show_prior_identities=0 WHERE id=1;");
   const appeal2 = await req(AUDIT, 'POST', `/cells/${v2}/vstf-appeal`, os, { reason: 'm18 third party' });
   r.check('a third party appeals a closed verification -> 201, not self',
     appeal2.status === 201 && appeal2.j.self === false && !!appeal2.j.appealVstfId, appeal2);
+  const a2meta = JSON.parse(sqlRows(DB_AUDIT, `SELECT meta FROM cells WHERE id='${appeal2.j.appealVstfId}';`)[0].meta || '{}');
+  r.check('with the setting off, prior identities are not prefilled',
+    a2meta.prefilled && a2meta.prefilled.aggregate && !a2meta.prefilled.assessors, a2meta.prefilled);
+  sql(DB_AUDIT, "UPDATE system_settings SET vstf_appeal_show_prior_identities=1 WHERE id=1;");
   const ajAfter = sqlRows(DB_AUDIT, `SELECT wh, ws, verified FROM user_competence WHERE user_id='${ajRow.id}' AND domain='Space Law';`)[0];
   r.check('third-party appeal does not reset the verification',
     JSON.stringify(ajPost) === JSON.stringify(ajAfter) && Number(ajAfter.verified) === 1, { ajBefore, ajPost, ajAfter });

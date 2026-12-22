@@ -394,12 +394,23 @@ var SolisApi = (function() {
     return req('POST', 'competence/declare-wh', payload);
   }
 
+  function requestVerification(domain) {
+    return req('POST', 'competence/request-verification', { domain: domain });
+  }
+
   function rankInterests(payload) {
     return req('POST', 'competence/interest', payload);
   }
 
   function fetchStanding() {
     return req('GET', 'competence/standing');
+  }
+
+  function competenceLedger(userId, domain) {
+    var q = [];
+    if (userId) q.push('userId=' + encodeURIComponent(userId));
+    if (domain) q.push('domain=' + encodeURIComponent(domain));
+    return req('GET', 'competence/ledger' + (q.length ? '?' + q.join('&') : ''));
   }
 
   function obsNewsList() { return req('GET', 'observatory/news'); }
@@ -588,9 +599,11 @@ var SolisApi = (function() {
     runWsDrift: runWsDrift,
     endorseCompetence: endorseCompetence,
     declareWh: declareWh,
+    requestVerification: requestVerification,
     endorseCompetence: endorseCompetence,
     rankInterests: rankInterests,
     fetchStanding: fetchStanding,
+    competenceLedger: competenceLedger,
     obsNewsList: obsNewsList,
     obsNewsCreate: obsNewsCreate,
     obsEventsList: obsEventsList,

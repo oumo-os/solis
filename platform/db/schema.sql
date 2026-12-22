@@ -574,7 +574,8 @@ CREATE TABLE IF NOT EXISTS system_settings (
   cooloff_months            INTEGER,
   p_astf_cycle_months       INTEGER,
   auto_expire_circles       INTEGER DEFAULT 0,
-  default_circle_expiry_months INTEGER
+  default_circle_expiry_months INTEGER,
+  vstf_appeal_show_prior_identities INTEGER DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS stats (
@@ -664,6 +665,25 @@ CREATE TABLE IF NOT EXISTS domain_layout_meta (
   seeds     TEXT,            -- JSON
   camera    TEXT             -- JSON: { x, y, scale }
 );
+
+-- ═══════════════════════════════════════════════════════════════
+-- COMPETENCE LEDGER (append-only history of every claim / Ws change)
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS competence_ledger (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       TEXT NOT NULL,
+  domain        TEXT NOT NULL,
+  kind          TEXT NOT NULL,      -- declare | verify | adjust | appeal_reset | reverify | drift | endorse
+  wh_prev       INTEGER, wh_new INTEGER,
+  ws_prev       INTEGER, ws_new INTEGER,
+  verified_prev INTEGER, verified_new INTEGER,
+  actor_id      TEXT, actor_name TEXT,
+  ref_type      TEXT, ref_id TEXT,  -- cell | case | policy | system
+  reason        TEXT,
+  created_at    TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_claim ON competence_ledger (user_id, domain, created_at);
 
 -- ═══════════════════════════════════════════════════════════════
 -- AUTH

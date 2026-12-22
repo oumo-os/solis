@@ -78,6 +78,31 @@ async function main() {
   const cEvt = sqlRows(DB_AUDIT, `SELECT text FROM governance_events WHERE type='vstf-competence' AND text LIKE '%Mwenda Thomas%' ORDER BY date DESC LIMIT 1;`)[0];
   r.check('competence verification is recorded as a governance event', /Competence verified for Mwenda Thomas/.test((cEvt && cEvt.text) || ''), cEvt && cEvt.text);
 
+  // A member can request verification without a host cell (cold start, O8).
+  const newU = await req(AUDIT, 'POST', '/auth/register', null, { name: 'Audit Requester', email: 'audit.requester@solis.local', password: 'solis123' });
+  const newTok = newU.j.token;
+  await req(AUDIT, 'POST', '/competence/declare-wh', newTok, { domain: 'Space Law', wh: 700, evidence: 'm06 hostless' });
+  const hostless = await req(AUDIT, 'POST', '/competence/request-verification', newTok, { domain: 'Space Law' });
+  r.check('a member can request verification without a host cell -> 201', hostless.status === 201 && !!hostless.j.vstfId, hostless);
+  const hv = hostless.j.vstfId;
+  const evSL = [{ domain: 'Space Law', evaluated: true }];
+  const selfOnReq = await req(AUDIT, 'POST', `/cells/${hv}/vstf-assessment`, newTok, { domainEvals: evSL, comment: 'self' });
+  r.check('the candidate cannot assess their own requested verification -> 403', selfOnReq.status === 403, selfOnReq);
+  await req(AUDIT, 'POST', `/cells/${hv}/vstf-assessment`, sd, { domainEvals: evSL, comment: 'hostless 1' });
+  await req(AUDIT, 'POST', `/cells/${hv}/vstf-assessment`, assessor3, { domainEvals: evSL, comment: 'hostless 2' });
+  const hv3 = await req(AUDIT, 'POST', `/cells/${hv}/vstf-assessment`, aj, { domainEvals: evSL, comment: 'hostless 3' });
+  r.check('peers complete the requested verification', hv3.status === 200 && hv3.j.complete === true, hv3);
+  const newComp = sqlRows(DB_AUDIT, "SELECT ws, verified FROM user_competence WHERE user_id=(SELECT id FROM users WHERE email='audit.requester@solis.local') AND domain='Space Law';")[0];
+  r.check('verification moves the verified claim into Ws', newComp && Number(newComp.ws) === 700 && Number(newComp.verified) === 1, newComp);
+  const newId = sqlRows(DB_AUDIT, "SELECT id FROM users WHERE email='audit.requester@solis.local';")[0].id;
+  const led = await req(AUDIT, 'GET', `/competence/ledger?userId=${newId}&domain=Space Law`, newTok);
+  r.check('the claim ledger records the declaration and the verification',
+    led.status === 200 && Array.isArray(led.j.ledger) && led.j.ledger.some(x => x.kind === 'declare') && led.j.ledger.some(x => x.kind === 'verify'),
+    led.j && led.j.ledger);
+  const bsNew = await req(AUDIT, 'GET', '/bootstrap', newTok);
+  const hDom = bsNew.j.currentUser && bsNew.j.currentUser.domains && bsNew.j.currentUser.domains['Space Law'];
+  r.check('the claim history reaches bootstrap', !!(hDom && hDom.history && hDom.history.length), hDom);
+
   r.save();
   process.exit(r.failures.length ? 1 : 0);
 }

@@ -211,6 +211,11 @@ if ($cleanPath === '/bootstrap' && $method === 'GET') {
         $selfComp = array_values(array_filter($compByUser[$cuid] ?? [], function($c) { return $c['kind'] === 'self'; }));
         $compSrc = $selfComp ?: array_values(array_filter($compByUser[$cuid] ?? [], function($c) { return $c['kind'] === 'roster'; }));
         foreach ($compSrc as $c) $currentUser['domains'][$c['domain']] = ['ws' => $c['ws'] ?? null, 'wh' => $c['wh'] ?? null, 'interest' => $c['interest'] ?? null, 'barWs' => $c['bar_ws'] ?? null, 'barWh' => $c['bar_wh'] ?? null, 'members' => $c['members'] ?? null, 'evidence' => $c['evidence'] ?? null, 'verified' => (bool)($c['verified'] ?? false)];
+        // Each claim carries its chronological integrity ledger.
+        $ledHist = [];
+        foreach (dbAll('SELECT * FROM competence_ledger WHERE user_id = ? ORDER BY id ASC', [$cuid]) as $lr) $ledHist[$lr['domain']][] = ['kind' => $lr['kind'], 'whPrev' => $lr['wh_prev'], 'whNew' => $lr['wh_new'], 'wsPrev' => $lr['ws_prev'], 'wsNew' => $lr['ws_new'], 'verifiedPrev' => $lr['verified_prev'], 'verifiedNew' => $lr['verified_new'], 'actor' => $lr['actor_name'], 'refType' => $lr['ref_type'], 'refId' => $lr['ref_id'], 'reason' => $lr['reason'], 'at' => $lr['created_at']];
+        foreach ($currentUser['domains'] as $dnH => &$dvH) { $dvH['history'] = $ledHist[$dnH] ?? []; }
+        unset($dvH);
         if (empty($currentUser['circles'])) foreach (($cirByUser[$cuid] ?? []) as $c) { if ($c['kind'] === 'roster') $currentUser['circles'][] = ['name' => $c['circle'], 'status' => $c['status'] ?? null, 'since' => $c['since']]; }
     }
     $kdByOrg = groupBy(dbAll('SELECT * FROM org_knowledge_domains'), 'org_id');
@@ -503,7 +508,7 @@ if ($cleanPath === '/bootstrap' && $method === 'GET') {
     $exitReasonLabels = []; foreach (dbAll('SELECT * FROM exit_reason_labels') as $r) $exitReasonLabels[$r['key']] = $r['label'];
     $ss = dbGet('SELECT * FROM system_settings WHERE id = 1') ?: [];
     $jstfDomainsRaw = $ss['jstf_domains'] ?? '[]'; $jstfDomains = pJson(is_string($jstfDomainsRaw) ? $jstfDomainsRaw : json_encode($jstfDomainsRaw)) ?: []; if (!is_array($jstfDomains)) $jstfDomains = [];
-    $systemSettings = ['stewardTermMonths' => $ss['steward_term_months'] ?? null, 'maxConsecutiveTerms' => $ss['max_consecutive_terms'] ?? null, 'cooloffMonths' => $ss['cooloff_months'] ?? null, 'pAstfCycleMonths' => $ss['p_astf_cycle_months'] ?? null, 'autoExpireCircles' => (bool)($ss['auto_expire_circles'] ?? false), 'defaultCircleExpiryMonths' => $ss['default_circle_expiry_months'] ?? null, 'jstfDurationDays' => $ss['jstf_duration_days'] ?? 30, 'astfDurationDays' => $ss['astf_duration_days'] ?? 10, 'vstfDurationDays' => $ss['vstf_duration_days'] ?? 14, 'jstfDomains' => array_values($jstfDomains), 'jstfAdjudicators' => (int)($ss['jstf_adjudicators'] ?? 3) ?: 3, 'astfAssessors' => (int)($ss['astf_assessors'] ?? 3) ?: 3, 'jstfPoolMode' => in_array($ss['jstf_pool_mode'] ?? '', ['stewards', 'competence']) ? $ss['jstf_pool_mode'] : 'competence', 'aiMaxRedrafts' => (int)($ss['ai_max_redrafts'] ?? 3) ?: 3, 'aiRedraftCooldown' => (int)($ss['ai_redraft_cooldown'] ?? 5) ?: 5, 'aiConfirmQuorum' => $ss['ai_confirm_quorum'] ?? '1/3 participants', 'voteNullifyOnEdit' => (bool)($ss['vote_nullify_on_edit'] ?? true)];
+    $systemSettings = ['stewardTermMonths' => $ss['steward_term_months'] ?? null, 'maxConsecutiveTerms' => $ss['max_consecutive_terms'] ?? null, 'cooloffMonths' => $ss['cooloff_months'] ?? null, 'pAstfCycleMonths' => $ss['p_astf_cycle_months'] ?? null, 'autoExpireCircles' => (bool)($ss['auto_expire_circles'] ?? false), 'defaultCircleExpiryMonths' => $ss['default_circle_expiry_months'] ?? null, 'jstfDurationDays' => $ss['jstf_duration_days'] ?? 30, 'astfDurationDays' => $ss['astf_duration_days'] ?? 10, 'vstfDurationDays' => $ss['vstf_duration_days'] ?? 14, 'jstfDomains' => array_values($jstfDomains), 'jstfAdjudicators' => (int)($ss['jstf_adjudicators'] ?? 3) ?: 3, 'astfAssessors' => (int)($ss['astf_assessors'] ?? 3) ?: 3, 'jstfPoolMode' => in_array($ss['jstf_pool_mode'] ?? '', ['stewards', 'competence']) ? $ss['jstf_pool_mode'] : 'competence', 'aiMaxRedrafts' => (int)($ss['ai_max_redrafts'] ?? 3) ?: 3, 'aiRedraftCooldown' => (int)($ss['ai_redraft_cooldown'] ?? 5) ?: 5, 'aiConfirmQuorum' => $ss['ai_confirm_quorum'] ?? '1/3 participants', 'voteNullifyOnEdit' => (bool)($ss['vote_nullify_on_edit'] ?? true), 'vstfAppealShowPriorIdentities' => (int)($ss['vstf_appeal_show_prior_identities'] ?? 1) === 1];
 $stats = deriveStats();
     $regRows = dbAll('SELECT * FROM registration_domains'); $regMeta = dbGet('SELECT * FROM registration_meta WHERE id = 1');
     $registration = ['domains' => array_map(function($r) { return ['name' => $r['name'], 'type' => $r['type']]; }, $regRows), 'eloMap' => $regMeta ? pJson($regMeta['elo_map']) ?: [] : [], 'knowledgeLevels' => $regMeta ? pJson($regMeta['knowledge_levels']) ?: [] : [], 'experientialLevels' => $regMeta ? pJson($regMeta['experiential_levels']) ?: [] : [], 'defaultInterests' => $regMeta ? pJson($regMeta['default_interests']) ?: [] : []];
@@ -677,6 +682,18 @@ function participationDomains($cellId, $cell = null) {
 // One canonical vote weight. The platform's rule is
 //   effective = Ws x domain share x mandate multiplier
 // and the crystallisation decision must read the same number the panel shows.
+// Append-only competence ledger: every entry is a chronological record of a
+// claim's change (Wh, Ws, verification), so history stays verifiable.
+function logCompetence($userId, $domain, $kind, $prev, $next, $actor = null, $refType = null, $refId = null, $reason = null) {
+    if (!$userId || $domain === '') return;
+    dbRun('INSERT INTO competence_ledger (user_id, domain, kind, wh_prev, wh_new, ws_prev, ws_new, verified_prev, verified_new, actor_id, actor_name, ref_type, ref_id, reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', [
+        $userId, $domain, $kind,
+        isset($prev['wh']) ? (int)$prev['wh'] : null, isset($next['wh']) ? (int)$next['wh'] : null,
+        isset($prev['ws']) ? (int)$prev['ws'] : null, isset($next['ws']) ? (int)$next['ws'] : null,
+        isset($prev['verified']) ? (int)$prev['verified'] : null, isset($next['verified']) ? (int)$next['verified'] : null,
+        $actor['id'] ?? null, $actor['name'] ?? null, $refType, $refId, $reason
+    ]);
+}
 function memberStanding($userId, $domain) {
     $row = dbGet('SELECT ws FROM user_competence WHERE user_id = ? AND domain = ? LIMIT 1', [$userId, $domain]);
     if (!$row) return null;
@@ -1671,6 +1688,7 @@ function applySettingsSnapshotServer($snapshot, $userName, $founderId = null) {
             $sets[] = $col . ' = ?'; $vals[] = $stf[$key];
         }
         if (isset($stf['jstfDomains']) && is_array($stf['jstfDomains'])) { $sets[] = 'jstf_domains = ?'; $vals[] = json_encode(array_values($stf['jstfDomains'])); }
+        if (array_key_exists('vstfAppealShowPriorIdentities', $stf)) { $sets[] = 'vstf_appeal_show_prior_identities = ?'; $vals[] = $stf['vstfAppealShowPriorIdentities'] ? 1 : 0; }
         // Deliberation settings are collected in the settings modal and must
         // take effect when the resolution is approved.
         $delib = isset($s['deliberation']) && is_array($s['deliberation']) ? $s['deliberation'] : [];
@@ -2097,17 +2115,17 @@ if (preg_match('/^\/cells\/([^\/]+)\/vstf-assessment$/', $cleanPath, $m)) {
                 // (optional); the perceived competence (Ws) that carries vote
                 // weight follows the verified Wh.
                 $curRow = dbGet('SELECT wh, ws, verified FROM user_competence WHERE user_id = ? AND domain = ?', [$cand['id'], $dn]);
-                $curWh = (int)($curRow['wh'] ?? 0);
+                $curWh = (int)($curRow['wh'] ?? 0); $curWs = (int)($curRow['ws'] ?? 0); $curV = (int)($curRow['verified'] ?? 0);
                 // Snapshot the pre-verification claim so a self appeal can undo
                 // this close exactly (an appeal reopens the session as it was).
-                $res['preVerification'][$dn] = ['wh' => $curWh, 'ws' => (int)($curRow['ws'] ?? 0), 'verified' => (int)($curRow['verified'] ?? 0)];
+                $res['preVerification'][$dn] = ['wh' => $curWh, 'ws' => $curWs, 'verified' => $curV];
                 $finalWh = !empty($adj[$dn]) ? (int)round(array_sum($adj[$dn]) / count($adj[$dn])) : $curWh;
                 $finalWh = max(0, min(3000, $finalWh));
                 // Convert a verified claim into perceived competence. With no
                 // claim to convert, keep the existing Ws rather than zeroing it.
                 if ($finalWh > 0) $up = dbRun('UPDATE user_competence SET verified = 1, wh = ?, ws = ? WHERE user_id = ? AND domain = ?', [$finalWh, $finalWh, $cand['id'], $dn]);
                 else $up = dbRun('UPDATE user_competence SET verified = 1 WHERE user_id = ? AND domain = ?', [$cand['id'], $dn]);
-                if ($up && $up->affectedRows > 0) $marked[] = $dn;
+                if ($up && $up->affectedRows > 0) { $marked[] = $dn; logCompetence($cand['id'], $dn, 'verify', ['wh' => $curWh, 'ws' => $curWs, 'verified' => $curV], ['wh' => $finalWh > 0 ? $finalWh : $curWh, 'ws' => $finalWh > 0 ? $finalWh : $curWs, 'verified' => 1], $user, 'cell', $cId, 'vSTF verification'); }
             }
             $res['verifiedDomains'] = $marked;
             dbRun("UPDATE cells SET status = 'Assessment Filed', meta = ?, resolution = ? WHERE id = ?", [json_encode($meta), json_encode($res), $cId]);
@@ -2148,6 +2166,19 @@ if (preg_match('/^\/cells\/([^\/]+)\/vstf-appeal$/', $cleanPath, $m)) {
     $nId = 'vstf-' . base_convert(time(), 10, 36) . '-' . substr(bin2hex(random_bytes(2)), 0, 4);
     $nsrc = $src0; $nsrc['appealOf'] = $cId; $nsrc['reopenedFrom'] = $cId; $nsrc['appealBy'] = $user['name'] ?? $user['initials']; $nsrc['appealSelf'] = $isSelf; $nsrc['appealedAt'] = date('Y-m-d\TH:i:s.000\Z');
     $nmeta = ['candidateName' => $src0['candidateName'] ?? $meta0['candidateName'] ?? '', 'candidateInitials' => $src0['candidateInitials'] ?? $meta0['candidateInitials'] ?? '', 'domains' => $meta0['domains'] ?? [], 'assessments' => [], 'excludeAssessors' => array_values(array_unique($prior))];
+    // Prefill the reopened session with the aggregated result that birthed the
+    // final outcome, plus the data attached to the original vSTF. Identities
+    // are included only when the setting allows.
+    $showIds = (int)(dbGet('SELECT vstf_appeal_show_prior_identities FROM system_settings WHERE id = 1')['vstf_appeal_show_prior_identities'] ?? 1) !== 0;
+    $pref = [
+        'aggregate' => ['status' => $res0['status'] ?? null, 'score' => $res0['score'] ?? null, 'approved' => $res0['approved'] ?? null, 'verifiedDomains' => $res0['verifiedDomains'] ?? [], 'preVerification' => $res0['preVerification'] ?? []],
+        'source' => $src0,
+        'domains' => $meta0['domains'] ?? [],
+        'priorAssessmentCount' => count($meta0['assessments'] ?? []),
+        'evidence' => dbAll('SELECT title, detail, link, status FROM stf_evidence WHERE cell_id = ? ORDER BY id', [$cId])
+    ];
+    if ($showIds) $pref['assessors'] = array_values(array_filter(array_map(function($a0) { return $a0['assessor'] ?? null; }, $meta0['assessments'] ?? [])));
+    $nmeta['prefilled'] = $pref;
     dbRun('INSERT INTO cells (id, type, title, status, delib_type, participants, circle, commissioned_by, blind, source, resolution, meta) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', [$nId, 'vSTF Cell', 'vSTF · Appeal · ' . ($nmeta['candidateName'] ?: $cId), 'Pending Assessment', ($cell['delib_type'] ?: 'competence-claim'), (int)($cell['participants'] ?? 3) ?: 3, $cell['circle'] ?? '', $cId, 1, json_encode($nsrc), json_encode(['status' => 'Pending', 'score' => null, 'appealOf' => $cId]), json_encode($nmeta)]);
     dbRun('INSERT INTO stfs (id, type, purpose, circle, bucket, status, title, deadline) VALUES (?,?,?,?,?,?,?,?)', ['stf-' . $nId, 'vSTF', 'Competence Verification Appeal', $cell['circle'] ?? '', 'active', 'Pending Assessment', 'vSTF Appeal · ' . ($nmeta['candidateName'] ?: $cId), date('Y-m-d', time() + vstfDurationDays() * 86400)]);
     $res0['appeal'] = ['by' => $user['name'] ?? $user['initials'], 'self' => $isSelf, 'reason' => $reason, 'at' => date('Y-m-d\TH:i:s.000\Z'), 'reopenedAs' => $nId];
@@ -2158,10 +2189,19 @@ if (preg_match('/^\/cells\/([^\/]+)\/vstf-appeal$/', $cleanPath, $m)) {
         $pre = $res0['preVerification'] ?? []; $restored = 0;
         if ($candId && $pre) {
             foreach ($pre as $dn => $pv) {
-                $exr = dbGet('SELECT id FROM user_competence WHERE user_id = ? AND domain = ?', [$candId, $dn]);
-                if ($exr) { dbRun('UPDATE user_competence SET wh = ?, ws = ?, verified = 0 WHERE id = ?', [(int)($pv['wh'] ?? 0), (int)($pv['ws'] ?? 0), $exr['id']]); $restored++; }
+                $exr = dbGet('SELECT id, wh, ws, verified FROM user_competence WHERE user_id = ? AND domain = ?', [$candId, $dn]);
+                if ($exr) {
+                    dbRun('UPDATE user_competence SET wh = ?, ws = ?, verified = 0 WHERE id = ?', [(int)($pv['wh'] ?? 0), (int)($pv['ws'] ?? 0), $exr['id']]);
+                    logCompetence($candId, $dn, 'appeal_reset', ['wh' => (int)($exr['wh'] ?? 0), 'ws' => (int)($exr['ws'] ?? 0), 'verified' => (int)($exr['verified'] ?? 0)], ['wh' => (int)($pv['wh'] ?? 0), 'ws' => (int)($pv['ws'] ?? 0), 'verified' => 0], $user, 'cell', $cId, 'self appeal');
+                    $restored++;
+                }
             }
-        } elseif ($candId) { dbRun('UPDATE user_competence SET verified = 0 WHERE user_id = ?', [$candId]); }
+        } elseif ($candId) {
+            foreach (dbAll('SELECT id, domain, wh, ws, verified FROM user_competence WHERE user_id = ?', [$candId]) as $ur) {
+                dbRun('UPDATE user_competence SET verified = 0 WHERE id = ?', [$ur['id']]);
+                logCompetence($candId, $ur['domain'], 'appeal_reset', ['wh' => (int)$ur['wh'], 'ws' => (int)$ur['ws'], 'verified' => (int)$ur['verified']], ['wh' => (int)$ur['wh'], 'ws' => (int)$ur['ws'], 'verified' => 0], $user, 'cell', $cId, 'self appeal (no snapshot)');
+            }
+        }
         $note = $restored ? 'claims reset to pre-verification (' . $restored . ')' : 'claims marked unverified';
     } else {
         // Third-party appeal: competence stays verified. A jSTF case decides
@@ -2754,7 +2794,10 @@ function jstfExecuteSystemAction($caseId, $targetId, $targetName, $act, &$notes)
         // will notice and commission the reverification on its own.
         if (!$targetId) { $notes[] = 'competence reverification skipped (no member target)'; }
         else {
-            dbRun('UPDATE user_competence SET verified = 0 WHERE user_id = ?', [$targetId]);
+            foreach (dbAll('SELECT id, domain, wh, ws, verified FROM user_competence WHERE user_id = ?', [$targetId]) as $ur) {
+                dbRun('UPDATE user_competence SET verified = 0 WHERE id = ?', [$ur['id']]);
+                logCompetence($targetId, $ur['domain'], 'reverify', ['wh' => (int)$ur['wh'], 'ws' => (int)$ur['ws'], 'verified' => (int)$ur['verified']], ['wh' => (int)$ur['wh'], 'ws' => (int)$ur['ws'], 'verified' => 0], null, 'case', $caseId, 'jSTF reverification');
+            }
             $notes[] = 'all competence claims flagged unverified — reverification runs through the integrity engine';
         }
     } elseif ($kind === 'guest_until') {
@@ -3427,6 +3470,7 @@ if ($cleanPath === '/competence/ws-drift' && $method === 'POST') {
         if ($delta === 0) continue;
         $prev = $r['ws'] ?? 0; $next = max(0, min(3000, $prev + $delta)); if ($next === $prev) continue;
         dbRun('UPDATE user_competence SET ws = ? WHERE id = ?', [$next, $r['id']]); $updated++;
+        logCompetence($r['user_id'], $r['domain'], 'drift', ['wh' => (int)($r['wh'] ?? 0), 'ws' => (int)$prev, 'verified' => (int)($r['verified'] ?? 0)], ['wh' => (int)($r['wh'] ?? 0), 'ws' => (int)$next, 'verified' => (int)($r['verified'] ?? 0)], null, 'system', null, 'activity drift');
         $changes[] = ['userId' => $r['user_id'], 'domain' => $r['domain'], 'prev' => $prev, 'next' => $next, 'delta' => $delta];
     }
     send(200, ['ok' => true, 'updated' => $updated, 'changes' => $changes]);
@@ -3442,6 +3486,7 @@ if ($cleanPath === '/competence/endorse' && $method === 'POST') {
     if (!$row) send(404, ['error' => 'Member has no competence in that domain']);
     $prev = $row['ws'] ?? 0; $next = min(3000, $prev + 50);
     dbRun('UPDATE user_competence SET ws = ? WHERE id = ?', [$next, $row['id']]);
+    logCompetence($tid, $domain, 'endorse', ['wh' => (int)($row['wh'] ?? 0), 'ws' => (int)$prev, 'verified' => (int)($row['verified'] ?? 0)], ['wh' => (int)($row['wh'] ?? 0), 'ws' => (int)$next, 'verified' => (int)($row['verified'] ?? 0)], $user, 'user', $tid, 'peer endorsement');
     send(200, ['ok' => true, 'targetId' => $tid, 'domain' => $domain, 'prev' => $prev, 'next' => $next, 'delta' => $next - $prev]);
 }
 if ($cleanPath === '/competence/declare-wh' && $method === 'POST') {
@@ -3449,16 +3494,29 @@ if ($cleanPath === '/competence/declare-wh' && $method === 'POST') {
     $body = readBody(); $domain = trim((string)($body->domain ?? '')); $wh = (int)($body->wh ?? 0); $evidence = trim((string)($body->evidence ?? ''));
     if (!$domain) send(400, ['error' => 'domain required']); if ($wh < 0 || $wh > 3000) send(400, ['error' => 'wh must be between 0 and 3000']); if (!$evidence) send(400, ['error' => 'evidence required']);
     if (jstfActiveSanction($user['id'], 'ws_freeze')) send(403, ['error' => 'Ws frozen by jSTF sanction']);
-    $ex = dbGet('SELECT id FROM user_competence WHERE user_id = ? AND domain = ?', [$user['id'], $domain]);
+    $ex = dbGet('SELECT id, wh, ws, verified FROM user_competence WHERE user_id = ? AND domain = ?', [$user['id'], $domain]);
+    $prev = $ex ? ['wh' => (int)($ex['wh'] ?? 0), 'ws' => (int)($ex['ws'] ?? 0), 'verified' => (int)($ex['verified'] ?? 0)] : ['wh' => 0, 'ws' => 0, 'verified' => 0];
     // A declaration records the claim (Wh) and clears verification; it never
     // writes Ws. Ws is set by a completed vSTF (adjustment optional), so
     // self-declaration cannot become vote weight on its own.
     if ($ex) dbRun('UPDATE user_competence SET wh = ?, evidence = ?, verified = 0, kind = ? WHERE id = ?', [$wh, $evidence, 'self', $ex['id']]);
     else dbRun('INSERT INTO user_competence (user_id, domain, wh, evidence, verified, kind, ws) VALUES (?,?,?,?,0,?,?)', [$user['id'], $domain, $wh, $evidence, 'self', 0]);
+    logCompetence($user['id'], $domain, 'declare', $prev, ['wh' => $wh, 'ws' => $prev['ws'], 'verified' => 0], $user, 'user', $user['id'], 'self-declaration');
     send(200, ['ok' => true, 'domain' => $domain, 'wh' => $wh, 'verified' => 0]);
 }
 if ($cleanPath === '/competence/verify-wh' && $method === 'POST') {
     send(410, ['error' => 'Direct verification removed — competence verifies only through a completed vSTF']);
+}
+// A member can ask for their own claims to be verified without a host cell
+// (cold start has no cell): this commissions a vSTF through the engine path.
+if ($cleanPath === '/competence/request-verification' && $method === 'POST') {
+    $user = authUser(); if (!$user) send(401, ['error' => 'Unauthorized']); assertActiveMember($user);
+    $body = readBody(); $domain = trim((string)($body->domain ?? ''));
+    if ($domain === '') send(400, ['error' => 'domain required']);
+    if (!dbGet('SELECT id FROM user_competence WHERE user_id = ? AND domain = ?', [$user['id'], $domain])) send(404, ['error' => 'No competence claim in that domain']);
+    if (engineOpenClaim($user['id'], $user['initials'] ?? null, 'competence-claim')) send(409, ['error' => 'A verification for your claims is already open']);
+    $vId = engineSpawnVstf('competence-claim', $user['name'] ?? $user['initials'], $user['initials'] ?? '', '', [$domain], ['reason' => 'member-request']);
+    send(201, ['ok' => true, 'vstfId' => $vId]);
 }
 if ($cleanPath === '/competence/interest' && $method === 'POST') {
     $user = authUser(); if (!$user) send(401, ['error' => 'Unauthorized']);
@@ -3475,6 +3533,14 @@ if ($cleanPath === '/competence/interest' && $method === 'POST') {
     }
     dbRun("UPDATE users SET interest_score = ?, interest_drift = ? WHERE id = ?", [$score, 'ranked', $user['id']]);
     send(200, ['ok' => true, 'scored' => count($ranks), 'interestScore' => $score]);
+}
+if ($cleanPath === '/competence/ledger' && $method === 'GET') {
+    // The append-only history of a claim (own by default; any member's readable).
+    $user = authUser(); if (!$user) send(401, ['error' => 'Unauthorized']);
+    $uid = trim((string)($_GET['userId'] ?? '')) ?: (string)$user['id'];
+    $dn = trim((string)($_GET['domain'] ?? ''));
+    $rows = $dn !== '' ? dbAll('SELECT * FROM competence_ledger WHERE user_id = ? AND domain = ? ORDER BY id', [$uid, $dn]) : dbAll('SELECT * FROM competence_ledger WHERE user_id = ? ORDER BY id', [$uid]);
+    send(200, ['ok' => true, 'userId' => $uid, 'domain' => $dn ?: null, 'ledger' => $rows]);
 }
 if ($cleanPath === '/competence/standing' && $method === 'GET') {
     $user = authUser(); if (!$user) send(401, ['error' => 'Unauthorized']);
