@@ -2803,11 +2803,24 @@ function jstfExecuteSystemAction($caseId, $targetId, $targetName, $act, &$notes)
         // will notice and commission the reverification on its own.
         if (!$targetId) { $notes[] = 'competence reverification skipped (no member target)'; }
         else {
-            foreach (dbAll('SELECT id, domain, wh, ws, verified FROM user_competence WHERE user_id = ?', [$targetId]) as $ur) {
+            // The verdict marks the claims it selects (all if none named) and
+            // submits them as a fresh vSTF claim - separate from any appeal
+            // aggregation - which assessors then investigate.
+            $wantDoms = array_values(array_filter(array_map('strval', is_array($act['domains'] ?? null) ? $act['domains'] : [])));
+            $rowsR = dbAll('SELECT id, domain, wh, ws, verified FROM user_competence WHERE user_id = ?', [$targetId]);
+            if ($wantDoms) $rowsR = array_values(array_filter($rowsR, function($x) use ($wantDoms) { return in_array((string)$x['domain'], $wantDoms, true); }));
+            $markedR = [];
+            foreach ($rowsR as $ur) {
                 dbRun('UPDATE user_competence SET verified = 0 WHERE id = ?', [$ur['id']]);
                 logCompetence($targetId, $ur['domain'], 'reverify', ['wh' => (int)$ur['wh'], 'ws' => (int)$ur['ws'], 'verified' => (int)$ur['verified']], ['wh' => (int)$ur['wh'], 'ws' => (int)$ur['ws'], 'verified' => 0], null, 'case', $caseId, 'jSTF reverification');
+                $markedR[] = $ur['domain'];
             }
-            $notes[] = 'all competence claims flagged unverified — reverification runs through the integrity engine';
+            $markedR = array_values(array_unique($markedR));
+            if ($markedR) {
+                $tuR = dbGet('SELECT name, initials FROM users WHERE id = ?', [$targetId]);
+                engineSpawnVstf('competence-claim', $tuR['name'] ?? $targetId, $tuR['initials'] ?? '', '', $markedR, ['reason' => 'jstf-verdict', 'caseId' => $caseId]);
+                $notes[] = 'marked ' . count($markedR) . ' claim(s) unverified and submitted as a vSTF: ' . implode(', ', $markedR);
+            } else { $notes[] = 'no matching competence claims to reverify'; }
         }
     } elseif ($kind === 'guest_until') {
         if (!$targetId) { $notes[] = 'Guest level skipped (no member target)'; }
@@ -3051,6 +3064,8 @@ if (preg_match('/^\/cells\/([^\/]+)\/jstf-verdict$/', $cleanPath, $m)) {
             if ($dropped) $dropWarn[] = 'target is not an active member of: ' . implode(', ', $dropped) . ' — dropped from the sanction';
             if (!$kept) continue;
             $act['circles'] = $kept;
+        } elseif ($kind === 'reverify_competences') {
+            $act['domains'] = array_values(array_filter(array_map('strval', is_array($a['domains'] ?? null) ? $a['domains'] : [])));
         } else {
             $until = trim((string)($a['until'] ?? ''));
             if ($until !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $until)) continue;
@@ -3288,6 +3303,8 @@ if (preg_match('/^\/cells\/([^\/]+)\/resolution-draft$/', $cleanPath, $m)) {
             if ($dropped) $draftDropWarn[] = 'target is not an active member of: ' . implode(', ', $dropped) . ' — dropped from the sanction';
             if (!$kept) continue;
             $act['circles'] = $kept;
+        } elseif ($kind === 'reverify_competences') {
+            $act['domains'] = array_values(array_filter(array_map('strval', is_array($a['domains'] ?? null) ? $a['domains'] : [])));
         } else {
             $until = trim((string)($a['until'] ?? ''));
             $act['until'] = ($until !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $until)) ? $until : null;

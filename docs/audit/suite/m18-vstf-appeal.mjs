@@ -125,7 +125,7 @@ async function main() {
   r.check('jSTF adjudicators seat', seated.out.length >= 3 && seated.out.every(x => x.res.status === 200), seated.out.map(x => x.res));
   const jdraft = await req(AUDIT, 'POST', `/cells/${jid}/resolution-draft`, seated.out[0].token, {
     type: 'system-bound', description: 'Approve reverification of the appealed verification',
-    systemActions: [{ kind: 'reverify_competences' }]
+    systemActions: [{ kind: 'reverify_competences', domains: ['Space Law'] }]
   });
   r.check('jSTF team drafts a reverification resolution', jdraft.status === 200, jdraft);
   await req(AUDIT, 'POST', `/cells/${jid}/draft-vote`, seated.out[0].token, { stance: 'endorse' });
@@ -133,17 +133,25 @@ async function main() {
   r.check('team endorsement reaches majority', e2.status === 200 && e2.j.approved === true, e2);
   const vd = await req(AUDIT, 'POST', `/cells/${jid}/jstf-verdict`, seated.out[0].token, {
     description: 'Approve reverification of the appealed verification.',
-    systemActions: [{ kind: 'reverify_competences' }]
+    systemActions: [{ kind: 'reverify_competences', domains: ['Space Law'] }]
   });
   r.check('jSTF files a reverification verdict', vd.status === 200 && !!vd.j.astfId, vd);
   const stillHeld = await req(AUDIT, 'POST', `/cells/${appeal2.j.appealVstfId}/vstf-assessment`, zk, { domainEvals: ev2, comment: 'pending aSTF' });
   r.check('the bench stays held until the verdict aSTF audit completes', stillHeld.status === 403, stillHeld);
+  const ajCompBefore = sqlRows(DB_AUDIT, "SELECT domain, verified FROM user_competence WHERE user_id='aj';");
   const aSeat = await seatAstf(vd.j.astfId, 3);
   r.check('judicial aSTF assessors seat', aSeat.tokens.length >= 1 && aSeat.tokens.every(t => t.res.status === 200), aSeat.tokens.map(t => t.res));
   const aRubric = { dueDiligence: 8, justice: 8, proportionality: 5, integrity: 5 };
   for (const t of aSeat.tokens) await req(AUDIT, 'POST', `/cells/${vd.j.astfId}/astf-verdict`, t.token, { verdict: 'approved', rubric: aRubric, rationale: 'm18 audit approval' });
   const caseAfter = sqlRows(DB_AUDIT, `SELECT status FROM cells WHERE id='${jid}';`)[0];
   r.check('aSTF approval applies the jSTF verdict', caseAfter && caseAfter.status === 'Resolution Applied', caseAfter);
+  const ajCompAfter = sqlRows(DB_AUDIT, "SELECT domain, verified FROM user_competence WHERE user_id='aj';");
+  const slAfter = ajCompAfter.find(x => x.domain === 'Space Law');
+  const othersChanged = ajCompAfter.filter(x => x.domain !== 'Space Law').filter(x => { const b = ajCompBefore.find(y => y.domain === x.domain); return !b || b.verified !== x.verified; });
+  r.check('jSTF marks only the selected claim unverified', !!slAfter && Number(slAfter.verified) === 0 && othersChanged.length === 0, { ajCompBefore, ajCompAfter });
+  const spawned = sqlRows(DB_AUDIT, "SELECT id, source, meta FROM cells WHERE type='vSTF Cell' AND source LIKE '%jstf-verdict%' ORDER BY id DESC LIMIT 1;")[0];
+  r.check('the verdict is recorded as a vSTF claim submission for the marked claim',
+    spawned && /Space Law/.test(spawned.meta || '') && /jstf-verdict/.test(spawned.source || ''), spawned);
   const unblocked = await req(AUDIT, 'POST', `/cells/${appeal2.j.appealVstfId}/vstf-assessment`, zk, { domainEvals: ev2, comment: 'after jSTF' });
   r.check('the bench unblocks after the jSTF verdict is applied', unblocked.status === 200, unblocked);
 
