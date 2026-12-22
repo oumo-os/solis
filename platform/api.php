@@ -2364,10 +2364,10 @@ function jstfOpenCaseForLink($link) {
     $term = jstfTerminalStatuses();
     $cells = dbAll("SELECT * FROM cells WHERE type = 'jSTF Cell'");
     foreach ($cells as $c) {
-        // 'Finalised' (verdict filed, audit pending) counts as closed for
-        // intake: a fresh report must open a fresh thread, never append to
-        // a decided case's record.
-        if (in_array($c['status'] ?? '', $term, true) || ($c['status'] ?? '') === 'Finalised') continue;
+        // Only terminal cases are closed for intake. A 'Finalised' case (verdict
+        // filed, aSTF audit pending) is still active: the audit may return it to
+        // jSTF on new information, so reports keep piling onto its thread.
+        if (in_array($c['status'] ?? '', $term, true)) continue;
         $meta = pJson($c['meta'] ?? '{}') ?: []; $src = pJson($c['source'] ?? '{}') ?: [];
         $tid = $meta['threadId'] ?? $src['threadId'] ?? null;
         if (str_starts_with($link, 'user:')) {

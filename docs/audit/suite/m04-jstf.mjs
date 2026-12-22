@@ -164,6 +164,13 @@ async function main() {
   const visible = (anonThreads.j || []).some(t => t.id === rep.j.threadId);
   r.check('the judicial thread is not publicly visible', !visible, 'judicial thread exposed');
 
+  // A report during the aSTF audit window stays on the same case thread:
+  // the audit may return the case to jSTF on new information.
+  const postVerdict = await req(AUDIT, 'POST', '/jstf/report', os, { targetId: 'mt', description: 'new information during audit' });
+  r.check('a report during the audit window piles onto the same case thread',
+    postVerdict.status === 200 && postVerdict.j && postVerdict.j.threadId === rep.j.threadId,
+    { got: postVerdict.j && postVerdict.j.threadId, want: rep.j.threadId });
+
   r.save();
   process.exit(r.failures.length ? 1 : 0);
 }
