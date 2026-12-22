@@ -1689,6 +1689,7 @@ function applySettingsSnapshotServer($snapshot, $userName, $founderId = null) {
         }
         if (isset($stf['jstfDomains']) && is_array($stf['jstfDomains'])) { $sets[] = 'jstf_domains = ?'; $vals[] = json_encode(array_values($stf['jstfDomains'])); }
         if (array_key_exists('vstfAppealShowPriorIdentities', $stf)) { $sets[] = 'vstf_appeal_show_prior_identities = ?'; $vals[] = $stf['vstfAppealShowPriorIdentities'] ? 1 : 0; }
+        if (array_key_exists('selfAppealGraceDays', $stf)) { $sets[] = 'self_appeal_grace_days = ?'; $vals[] = (int)$stf['selfAppealGraceDays']; }
         // Deliberation settings are collected in the settings modal and must
         // take effect when the resolution is approved.
         $delib = isset($s['deliberation']) && is_array($s['deliberation']) ? $s['deliberation'] : [];
