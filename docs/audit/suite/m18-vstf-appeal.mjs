@@ -53,6 +53,12 @@ async function main() {
   r.check('setup: competence verification completes', done1.status === 200 && done1.j.complete === true, done1);
   const postVerify = sqlRows(DB_AUDIT, `SELECT wh, ws, verified FROM user_competence WHERE user_id='${mtRow.id}' AND domain='Remote Sensing';`)[0];
 
+  const resBefore = JSON.parse(sqlRows(DB_AUDIT, `SELECT resolution FROM cells WHERE id='${v1}';`)[0].resolution || '{}');
+  const staleRes = Object.assign({}, resBefore, { completedAt: '2020-01-01T00:00:00.000Z' });
+  sql(DB_AUDIT, `UPDATE cells SET resolution='${JSON.stringify(staleRes).replace(/'/g, "''")}' WHERE id='${v1}';`);
+  const staleAppeal = await req(AUDIT, 'POST', `/cells/${v1}/vstf-appeal`, mt, {});
+  r.check('a self appeal past the grace window -> 403', staleAppeal.status === 403, staleAppeal);
+  sql(DB_AUDIT, `UPDATE cells SET resolution='${JSON.stringify(resBefore).replace(/'/g, "''")}' WHERE id='${v1}';`);
   const appeal1 = await req(AUDIT, 'POST', `/cells/${v1}/vstf-appeal`, mt, { reason: 'm18 self' });
   r.check('candidate self-appeals a closed verification -> 201, self',
     appeal1.status === 201 && appeal1.j.self === true && !!appeal1.j.appealVstfId, appeal1);

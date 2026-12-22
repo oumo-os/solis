@@ -575,7 +575,8 @@ CREATE TABLE IF NOT EXISTS system_settings (
   p_astf_cycle_months       INTEGER,
   auto_expire_circles       INTEGER DEFAULT 0,
   default_circle_expiry_months INTEGER,
-  vstf_appeal_show_prior_identities INTEGER DEFAULT 1
+  vstf_appeal_show_prior_identities INTEGER DEFAULT 1,
+  self_appeal_grace_days    INTEGER DEFAULT 7
 );
 
 CREATE TABLE IF NOT EXISTS stats (

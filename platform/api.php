@@ -508,7 +508,7 @@ if ($cleanPath === '/bootstrap' && $method === 'GET') {
     $exitReasonLabels = []; foreach (dbAll('SELECT * FROM exit_reason_labels') as $r) $exitReasonLabels[$r['key']] = $r['label'];
     $ss = dbGet('SELECT * FROM system_settings WHERE id = 1') ?: [];
     $jstfDomainsRaw = $ss['jstf_domains'] ?? '[]'; $jstfDomains = pJson(is_string($jstfDomainsRaw) ? $jstfDomainsRaw : json_encode($jstfDomainsRaw)) ?: []; if (!is_array($jstfDomains)) $jstfDomains = [];
-    $systemSettings = ['stewardTermMonths' => $ss['steward_term_months'] ?? null, 'maxConsecutiveTerms' => $ss['max_consecutive_terms'] ?? null, 'cooloffMonths' => $ss['cooloff_months'] ?? null, 'pAstfCycleMonths' => $ss['p_astf_cycle_months'] ?? null, 'autoExpireCircles' => (bool)($ss['auto_expire_circles'] ?? false), 'defaultCircleExpiryMonths' => $ss['default_circle_expiry_months'] ?? null, 'jstfDurationDays' => $ss['jstf_duration_days'] ?? 30, 'astfDurationDays' => $ss['astf_duration_days'] ?? 10, 'vstfDurationDays' => $ss['vstf_duration_days'] ?? 14, 'jstfDomains' => array_values($jstfDomains), 'jstfAdjudicators' => (int)($ss['jstf_adjudicators'] ?? 3) ?: 3, 'astfAssessors' => (int)($ss['astf_assessors'] ?? 3) ?: 3, 'jstfPoolMode' => in_array($ss['jstf_pool_mode'] ?? '', ['stewards', 'competence']) ? $ss['jstf_pool_mode'] : 'competence', 'aiMaxRedrafts' => (int)($ss['ai_max_redrafts'] ?? 3) ?: 3, 'aiRedraftCooldown' => (int)($ss['ai_redraft_cooldown'] ?? 5) ?: 5, 'aiConfirmQuorum' => $ss['ai_confirm_quorum'] ?? '1/3 participants', 'voteNullifyOnEdit' => (bool)($ss['vote_nullify_on_edit'] ?? true), 'vstfAppealShowPriorIdentities' => (int)($ss['vstf_appeal_show_prior_identities'] ?? 1) === 1];
+    $systemSettings = ['stewardTermMonths' => $ss['steward_term_months'] ?? null, 'maxConsecutiveTerms' => $ss['max_consecutive_terms'] ?? null, 'cooloffMonths' => $ss['cooloff_months'] ?? null, 'pAstfCycleMonths' => $ss['p_astf_cycle_months'] ?? null, 'autoExpireCircles' => (bool)($ss['auto_expire_circles'] ?? false), 'defaultCircleExpiryMonths' => $ss['default_circle_expiry_months'] ?? null, 'jstfDurationDays' => $ss['jstf_duration_days'] ?? 30, 'astfDurationDays' => $ss['astf_duration_days'] ?? 10, 'vstfDurationDays' => $ss['vstf_duration_days'] ?? 14, 'jstfDomains' => array_values($jstfDomains), 'jstfAdjudicators' => (int)($ss['jstf_adjudicators'] ?? 3) ?: 3, 'astfAssessors' => (int)($ss['astf_assessors'] ?? 3) ?: 3, 'jstfPoolMode' => in_array($ss['jstf_pool_mode'] ?? '', ['stewards', 'competence']) ? $ss['jstf_pool_mode'] : 'competence', 'aiMaxRedrafts' => (int)($ss['ai_max_redrafts'] ?? 3) ?: 3, 'aiRedraftCooldown' => (int)($ss['ai_redraft_cooldown'] ?? 5) ?: 5, 'aiConfirmQuorum' => $ss['ai_confirm_quorum'] ?? '1/3 participants', 'voteNullifyOnEdit' => (bool)($ss['vote_nullify_on_edit'] ?? true), 'vstfAppealShowPriorIdentities' => (int)($ss['vstf_appeal_show_prior_identities'] ?? 1) === 1, 'selfAppealGraceDays' => (int)($ss['self_appeal_grace_days'] ?? 7)];
 $stats = deriveStats();
     $regRows = dbAll('SELECT * FROM registration_domains'); $regMeta = dbGet('SELECT * FROM registration_meta WHERE id = 1');
     $registration = ['domains' => array_map(function($r) { return ['name' => $r['name'], 'type' => $r['type']]; }, $regRows), 'eloMap' => $regMeta ? pJson($regMeta['elo_map']) ?: [] : [], 'knowledgeLevels' => $regMeta ? pJson($regMeta['knowledge_levels']) ?: [] : [], 'experientialLevels' => $regMeta ? pJson($regMeta['experiential_levels']) ?: [] : [], 'defaultInterests' => $regMeta ? pJson($regMeta['default_interests']) ?: [] : []];
@@ -2080,7 +2080,7 @@ if (preg_match('/^\/cells\/([^\/]+)\/vstf-assessment$/', $cleanPath, $m)) {
     $assessments[] = $ass; $meta['assessments'] = $assessments; $minA = $cell['participants'] ?? 3;
     if (count($assessments) >= $minA) {
         $fs = $vt2 === 'steward-candidacy' ? round(array_reduce($assessments, function($s, $a) { return $s + ($a['score'] ?? 0); }, 0) / count($assessments)) : count($assessments);
-        $res = ['status' => 'Complete', 'score' => $fs];
+        $res = ['status' => 'Complete', 'score' => $fs, 'completedAt' => date('Y-m-d\TH:i:s.000\Z')];
         $srcC = pJson($cell['source'] ?? '{}') ?: [];
         $cand = vstfResolveCandidate($srcC['candidateName'] ?? $meta['candidateName'] ?? '', $srcC['candidateInitials'] ?? $meta['candidateInitials'] ?? '', $srcC['candidateId'] ?? $meta['candidateId'] ?? null);
         $candLabel = $cand ? ($cand['name'] ?? $cId) : ($srcC['candidateName'] ?? $cId);
@@ -2127,7 +2127,7 @@ if (preg_match('/^\/cells\/([^\/]+)\/vstf-assessment$/', $cleanPath, $m)) {
                 else $up = dbRun('UPDATE user_competence SET verified = 1 WHERE user_id = ? AND domain = ?', [$cand['id'], $dn]);
                 if ($up && $up->affectedRows > 0) { $marked[] = $dn; logCompetence($cand['id'], $dn, 'verify', ['wh' => $curWh, 'ws' => $curWs, 'verified' => $curV], ['wh' => $finalWh > 0 ? $finalWh : $curWh, 'ws' => $finalWh > 0 ? $finalWh : $curWs, 'verified' => 1], $user, 'cell', $cId, 'vSTF verification'); }
             }
-            $res['verifiedDomains'] = $marked;
+            $res['verifiedDomains'] = $marked; $res['completedAt'] = date('Y-m-d\TH:i:s.000\Z');
             dbRun("UPDATE cells SET status = 'Assessment Filed', meta = ?, resolution = ? WHERE id = ?", [json_encode($meta), json_encode($res), $cId]);
             dbRun('INSERT INTO governance_events (id, type, circle, date, text, participant) VALUES (?,?,?,?,?,?)', ['evt-vstf-' . base_convert(time(), 10, 36) . '-' . substr(bin2hex(random_bytes(2)), 0, 4), 'vstf-competence', '', date('Y-m-d'), 'Competence verified for ' . $candLabel . ': ' . (implode(', ', $marked) ?: 'no matching domains') . ' (' . count($assessments) . ' assessments)', 'vSTF']);
         }
@@ -2161,6 +2161,14 @@ if (preg_match('/^\/cells\/([^\/]+)\/vstf-appeal$/', $cleanPath, $m)) {
     $cand = vstfResolveCandidate($src0['candidateName'] ?? $meta0['candidateName'] ?? '', $src0['candidateInitials'] ?? $meta0['candidateInitials'] ?? '', $src0['candidateId'] ?? $meta0['candidateId'] ?? null);
     $candId = $cand['id'] ?? ($src0['candidateId'] ?? null);
     $isSelf = $candId && (string)$candId === (string)$user['id'];
+    // Self-appeal is time-boxed and cannot run alongside a jSTF appeal.
+    $ssA = dbGet('SELECT self_appeal_grace_days FROM system_settings WHERE id = 1') ?: [];
+    $grace = (int)($ssA['self_appeal_grace_days'] ?? 7);
+    if ($isSelf && !empty($res0['appeal']['jstfThreadId'])) send(403, ['error' => 'A jSTF appeal on this verification is in progress; self-appeal is unavailable']);
+    if ($isSelf && $grace > 0 && !empty($res0['completedAt'])) {
+        $elapsedDays = (time() - strtotime($res0['completedAt'])) / 86400;
+        if ($elapsedDays > $grace) send(403, ['error' => 'Self-appeal window (' . $grace . ' days) has closed']);
+    }
     $body = readBody(); $reason = trim((string)($body->reason ?? ''));
     $prior = []; foreach (($meta0['assessments'] ?? []) as $a0) { if (!empty($a0['assessorId'])) $prior[] = (string)$a0['assessorId']; }
     $nId = 'vstf-' . base_convert(time(), 10, 36) . '-' . substr(bin2hex(random_bytes(2)), 0, 4);
